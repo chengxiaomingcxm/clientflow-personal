@@ -64,6 +64,7 @@ export type AppMessages = {
     organizationGroup: string;
     dashboard: string;
     aiIntake: string;
+    outreach: string;
     clients: string;
     projects: string;
     tasks: string;
@@ -606,6 +607,7 @@ export const MESSAGES: Record<Locale, AppMessages> = {
       organizationGroup: "Organization",
       dashboard: "Dashboard",
       aiIntake: "AI Intake",
+      outreach: "Lead Outreach",
       clients: "Clients",
       projects: "Projects",
       tasks: "Tasks",
@@ -1236,6 +1238,7 @@ export const MESSAGES: Record<Locale, AppMessages> = {
       organizationGroup: "组织与计费",
       dashboard: "仪表盘",
       aiIntake: "AI 需求立项",
+      outreach: "外联拓客",
       clients: "客户",
       projects: "项目",
       tasks: "任务",

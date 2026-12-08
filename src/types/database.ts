@@ -44,6 +44,16 @@ export type SubscriptionPlan = "free" | "pro" | "agency";
 /** `public.subscription_status` enum. */
 export type SubscriptionStatus = "active" | "trialing" | "past_due" | "canceled";
 
+/** Outreach acquisition source. */
+export type OutreachLeadSource =
+  "manual" | "csv" | "bookmarklet" | "serper" | "tavily" | "google_places";
+
+/** Outreach AI fit recommendation level. */
+export type OutreachFitVerdict = "strong_fit" | "possible_fit" | "skip";
+
+/** Outreach pipeline status. */
+export type OutreachLeadStatus = "new" | "evaluated" | "sent" | "replied" | "converted" | "skipped";
+
 export type Database = {
   public: {
     Tables: {
@@ -366,6 +376,140 @@ export type Database = {
         };
         Relationships: [];
       };
+      outreach_profiles: {
+        Row: {
+          user_id: string;
+          sender_name: string | null;
+          headline: string | null;
+          skills: string | null;
+          portfolio_url: string | null;
+          ideal_client_criteria: string | null;
+          email_signature: string | null;
+          email_language: "en" | "zh";
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          user_id: string;
+          sender_name?: string | null;
+          headline?: string | null;
+          skills?: string | null;
+          portfolio_url?: string | null;
+          ideal_client_criteria?: string | null;
+          email_signature?: string | null;
+          email_language?: "en" | "zh";
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          user_id?: string;
+          sender_name?: string | null;
+          headline?: string | null;
+          skills?: string | null;
+          portfolio_url?: string | null;
+          ideal_client_criteria?: string | null;
+          email_signature?: string | null;
+          email_language?: "en" | "zh";
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      outreach_leads: {
+        Row: {
+          id: string;
+          user_id: string;
+          company_name: string;
+          website_url: string;
+          normalized_domain: string;
+          source: OutreachLeadSource;
+          source_url: string | null;
+          location: string | null;
+          team_size: string | null;
+          contact_name: string | null;
+          contact_email: string | null;
+          discovered_emails: string[];
+          website_summary: string | null;
+          fit_score: number | null;
+          fit_verdict: OutreachFitVerdict | null;
+          fit_summary: string | null;
+          pain_points: string[];
+          email_subject: string | null;
+          email_body: string | null;
+          status: OutreachLeadStatus;
+          sent_at: string | null;
+          follow_up_at: string | null;
+          notes: string | null;
+          converted_client_id: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          user_id: string;
+          company_name: string;
+          website_url: string;
+          normalized_domain: string;
+          source?: OutreachLeadSource;
+          source_url?: string | null;
+          location?: string | null;
+          team_size?: string | null;
+          contact_name?: string | null;
+          contact_email?: string | null;
+          discovered_emails?: string[];
+          website_summary?: string | null;
+          fit_score?: number | null;
+          fit_verdict?: OutreachFitVerdict | null;
+          fit_summary?: string | null;
+          pain_points?: string[];
+          email_subject?: string | null;
+          email_body?: string | null;
+          status?: OutreachLeadStatus;
+          sent_at?: string | null;
+          follow_up_at?: string | null;
+          notes?: string | null;
+          converted_client_id?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          user_id?: string;
+          company_name?: string;
+          website_url?: string;
+          normalized_domain?: string;
+          source?: OutreachLeadSource;
+          source_url?: string | null;
+          location?: string | null;
+          team_size?: string | null;
+          contact_name?: string | null;
+          contact_email?: string | null;
+          discovered_emails?: string[];
+          website_summary?: string | null;
+          fit_score?: number | null;
+          fit_verdict?: OutreachFitVerdict | null;
+          fit_summary?: string | null;
+          pain_points?: string[];
+          email_subject?: string | null;
+          email_body?: string | null;
+          status?: OutreachLeadStatus;
+          sent_at?: string | null;
+          follow_up_at?: string | null;
+          notes?: string | null;
+          converted_client_id?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "outreach_leads_converted_client_fkey";
+            columns: ["converted_client_id", "user_id"];
+            isOneToOne: false;
+            referencedRelation: "clients";
+            referencedColumns: ["id", "user_id"];
+          },
+        ];
+      };
     };
     Views: { [_ in never]: never };
     Functions: {
@@ -406,3 +550,5 @@ export type TaskRow = Database["public"]["Tables"]["tasks"]["Row"];
 export type ClientInsert = Database["public"]["Tables"]["clients"]["Insert"];
 export type ProjectInsert = Database["public"]["Tables"]["projects"]["Insert"];
 export type TaskInsert = Database["public"]["Tables"]["tasks"]["Insert"];
+export type OutreachProfileRow = Database["public"]["Tables"]["outreach_profiles"]["Row"];
+export type OutreachLeadRow = Database["public"]["Tables"]["outreach_leads"]["Row"];

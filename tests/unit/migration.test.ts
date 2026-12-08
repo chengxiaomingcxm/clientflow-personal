@@ -41,7 +41,8 @@ const coreMigrationsSql = migrationFiles
   .filter(
     (file) =>
       !file.name.includes("billing_and_team_rbac") &&
-      !file.name.includes("ai_intake_atomic_commit"),
+      !file.name.includes("ai_intake_atomic_commit") &&
+      !file.name.includes("lead_outreach"),
   )
   .map((file) => file.sql)
   .join("\n");
@@ -49,6 +50,8 @@ const billingRbacSql =
   migrationFiles.find((file) => file.name.includes("billing_and_team_rbac"))?.sql ?? "";
 const aiAtomicCommitSql =
   migrationFiles.find((file) => file.name.includes("ai_intake_atomic_commit"))?.sql ?? "";
+const leadOutreachSql =
+  migrationFiles.find((file) => file.name.includes("lead_outreach"))?.sql ?? "";
 const TENANT_TABLES = ["profiles", "clients", "projects", "tasks"] as const;
 
 type Policy = { table: string; command: string; role: string; body: string };
@@ -303,6 +306,35 @@ describe("AI intake atomic commit migration", () => {
     expect(aiAtomicCommitSql).toMatch(/pg_advisory_xact_lock/);
     expect(aiAtomicCommitSql).toMatch(
       /revoke all on function public\.commit_ai_intake\(.*\) from public, anon;/,
+    );
+  });
+});
+
+describe("lead outreach migration", () => {
+  const OUTREACH_TABLES = ["outreach_profiles", "outreach_leads"] as const;
+
+  it("enables RLS, revokes anon privileges, and adds all 4 owner policies", () => {
+    for (const table of OUTREACH_TABLES) {
+      expect(leadOutreachSql).toMatch(
+        new RegExp(`alter table public\\.${table} enable row level security;`),
+      );
+      expect(leadOutreachSql).toMatch(
+        new RegExp(`revoke all on table public\\.${table} from anon;`),
+      );
+      const tablePolicies = allPolicies.filter((policy) => policy.table === table);
+      expect(tablePolicies.map((policy) => policy.command).sort()).toEqual([
+        "delete",
+        "insert",
+        "select",
+        "update",
+      ]);
+    }
+  });
+
+  it("deduplicates leads per tenant and protects client conversion with a composite FK", () => {
+    expect(leadOutreachSql).toMatch(/unique \(user_id, normalized_domain\)/);
+    expect(leadOutreachSql).toMatch(
+      /foreign key \(converted_client_id, user_id\)\s+references public\.clients \(id, user_id\)/,
     );
   });
 });

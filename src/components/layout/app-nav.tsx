@@ -5,6 +5,7 @@ import {
   CreditCard,
   FolderKanban,
   LayoutDashboard,
+  Send,
   Settings,
   ShieldCheck,
   Sparkles,
@@ -14,11 +15,15 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 import { useLocale } from "@/components/i18n/locale-provider";
+import { isOutreachEnabledClient } from "@/lib/outreach/feature";
 import { cn } from "@/lib/utils";
 
 const WORKSPACE_ITEMS = [
   { href: "/dashboard", key: "dashboard", icon: LayoutDashboard },
   { href: "/ai-intake", key: "aiIntake", icon: Sparkles },
+  ...(isOutreachEnabledClient()
+    ? ([{ href: "/outreach", key: "outreach", icon: Send }] as const)
+    : []),
   { href: "/clients", key: "clients", icon: Users },
   { href: "/projects", key: "projects", icon: FolderKanban },
   { href: "/tasks", key: "tasks", icon: CheckSquare },
