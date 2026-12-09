@@ -8,6 +8,7 @@ import {
   isSafeImapHost,
   mergeAndSortDuplicateMatches,
   normalizeEmailAddress,
+  partitionAlreadySentLeads,
   resolveCheckableCompanyDomain,
   type DuplicateMatch,
   type OutreachSentRecord,
@@ -154,5 +155,77 @@ describe("outreach duplicate guard utilities", () => {
     expect(isSafeImapHost("imap.qq.com")).toBe(true);
     expect(isSafeImapHost("imap.exmail.qq.com")).toBe(true);
     expect(isSafeImapHost("imap.gmail.com")).toBe(true);
+  });
+
+  it("partitions out leads matching imap_sent emails or domains while ignoring foxmail_launch and free email collisions", () => {
+    const sentRecords: OutreachSentRecord[] = [
+      {
+        id: "rec-imap-domain",
+        fingerprint: "imap:1",
+        recipientEmail: "hello@sent-studio.co.uk",
+        recipientDomain: "sent-studio.co.uk",
+        subject: "Hi",
+        sentAt: "2026-12-08T10:00:00.000Z",
+        source: "imap_sent",
+        mailbox: "Sent",
+      },
+      {
+        id: "rec-imap-gmail",
+        fingerprint: "imap:2",
+        recipientEmail: "alice@gmail.com",
+        recipientDomain: "gmail.com",
+        subject: "Hi Alice",
+        sentAt: "2026-12-08T11:00:00.000Z",
+        source: "imap_sent",
+        mailbox: "Sent",
+      },
+      {
+        id: "rec-launch-only",
+        fingerprint: "launch:3",
+        recipientEmail: "hello@only-launched.com",
+        recipientDomain: "only-launched.com",
+        subject: "Draft",
+        sentAt: "2026-12-09T03:00:00.000Z",
+        source: "foxmail_launch",
+        mailbox: "Foxmail",
+      },
+    ];
+
+    const incoming = [
+      // 1. 命中同公司主域名（即使无 contactEmail，仅 bookmarklet 采集的域名）
+      {
+        companyName: "Sent Studio Ltd",
+        normalizedDomain: "sent-studio.co.uk",
+        contactEmail: null,
+      },
+      // 2. 命中精确 gmail 收件人
+      {
+        companyName: "Alice Agency",
+        normalizedDomain: "aliceagency.com",
+        contactEmail: "ALICE@gmail.com",
+      },
+      // 3. 不同的 gmail 用户、不同的公司域名，绝不误拦截
+      {
+        companyName: "Bob Agency",
+        normalizedDomain: "bobagency.com",
+        contactEmail: "bob@gmail.com",
+      },
+      // 4. 仅唤起过 Foxmail 未实发（source: foxmail_launch），不自动跳过
+      {
+        companyName: "Only Launched",
+        normalizedDomain: "only-launched.com",
+        contactEmail: "hello@only-launched.com",
+      },
+    ];
+
+    const { remaining, skippedAlreadySent } = partitionAlreadySentLeads(incoming, sentRecords);
+    expect(skippedAlreadySent.map((s) => s.normalizedDomain)).toEqual([
+      "sent-studio.co.uk",
+      "aliceagency.com",
+    ]);
+    expect(remaining.map((r) => r.normalizedDomain)).toEqual([
+      "bobagency.com",
+      "only-launched.com",
+    ]);
   });
 });

@@ -66,6 +66,71 @@ export type DuplicateMatch = {
   mailbox?: string | null;
 };
 
+export type SkippedAlreadySentLead = {
+  companyName: string;
+  normalizedDomain: string;
+  matchedEmail: string;
+  sentAt: string;
+};
+
+/**
+ * 导入前防重过滤：将待导入线索按 Foxmail/IMAP 真实已发送记录（`source === "imap_sent"`）过滤，
+ * 命中精确收件邮箱或同公司非免费主域名时自动跳过，避免已发过邮件的机构再次进入发信池。
+ */
+export function partitionAlreadySentLeads<
+  T extends { companyName: string; normalizedDomain: string; contactEmail?: string | null },
+>(
+  leads: T[],
+  sentRecords: OutreachSentRecord[],
+): {
+  remaining: T[];
+  skippedAlreadySent: SkippedAlreadySentLead[];
+} {
+  const byEmail = new Map<string, OutreachSentRecord>();
+  const byDomain = new Map<string, OutreachSentRecord>();
+
+  for (const rec of sentRecords) {
+    if (rec.source !== "imap_sent") continue;
+    const recEmail = normalizeEmailAddress(rec.recipientEmail);
+    const recDomain = rec.recipientDomain
+      .trim()
+      .toLowerCase()
+      .replace(/^www\./, "");
+
+    if (recEmail && !byEmail.has(recEmail)) {
+      byEmail.set(recEmail, rec);
+    }
+    if (recDomain && !isFreeEmailDomain(recDomain) && !byDomain.has(recDomain)) {
+      byDomain.set(recDomain, rec);
+    }
+  }
+
+  const remaining: T[] = [];
+  const skippedAlreadySent: SkippedAlreadySentLead[] = [];
+
+  for (const lead of leads) {
+    const leadEmail = normalizeEmailAddress(lead.contactEmail);
+    const checkableDomain = resolveCheckableCompanyDomain(leadEmail, lead.normalizedDomain);
+
+    const matched =
+      (leadEmail ? byEmail.get(leadEmail) : undefined) ??
+      (checkableDomain ? byDomain.get(checkableDomain) : undefined);
+
+    if (matched) {
+      skippedAlreadySent.push({
+        companyName: lead.companyName,
+        normalizedDomain: lead.normalizedDomain,
+        matchedEmail: matched.recipientEmail,
+        sentAt: matched.sentAt,
+      });
+    } else {
+      remaining.push(lead);
+    }
+  }
+
+  return { remaining, skippedAlreadySent };
+}
+
 const EMAIL_EXTRACT_PATTERN = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i;
 
 /** 归一化邮箱地址（兼容 `"Name <a@b.com>"` 格式），非法输入返回空字符串。 */

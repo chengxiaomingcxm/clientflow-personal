@@ -5,8 +5,10 @@ import {
   isFreeEmailDomain,
   mergeAndSortDuplicateMatches,
   normalizeEmailAddress,
+  partitionAlreadySentLeads,
   type DuplicateMatch,
   type OutreachSentRecord,
+  type SkippedAlreadySentLead,
 } from "@/lib/outreach/duplicate-guard";
 import type { OutreachProfileInput } from "@/lib/outreach/heuristic";
 import type { NewOutreachSentRecordInput } from "@/lib/outreach/imap";
@@ -255,28 +257,73 @@ export async function insertOutreachLeads(
   userId: string,
   leads: ParsedLeadInput[],
 ): Promise<
-  | { ok: true; inserted: OutreachLead[]; enriched: OutreachLead[]; skippedDuplicates: number }
+  | {
+      ok: true;
+      inserted: OutreachLead[];
+      enriched: OutreachLead[];
+      skippedAlreadySent: SkippedAlreadySentLead[];
+      skippedDuplicates: number;
+    }
   | { ok: false; message: string }
 > {
   if (leads.length === 0) {
-    return { ok: true, inserted: [], enriched: [], skippedDuplicates: 0 };
+    return {
+      ok: true,
+      inserted: [],
+      enriched: [],
+      skippedAlreadySent: [],
+      skippedDuplicates: 0,
+    };
   }
 
   try {
     const supabase = await createServerSupabaseClient();
-    const rows: Database["public"]["Tables"]["outreach_leads"]["Insert"][] = leads.map((lead) => ({
-      user_id: userId,
-      company_name: lead.companyName,
-      website_url: lead.websiteUrl,
-      normalized_domain: lead.normalizedDomain,
-      source: lead.source,
-      source_url: lead.sourceUrl ?? null,
-      location: lead.location ?? null,
-      team_size: lead.teamSize ?? null,
-      contact_name: lead.contactName ?? null,
-      contact_email: lead.contactEmail ?? null,
-      notes: lead.notes ?? null,
-    }));
+
+    // 导入前先比对用户已同步的真实已发送邮件记录，命中收件邮箱或公司主域名直接自动跳过
+    let sentRecords: OutreachSentRecord[] = [];
+    try {
+      const { data: sentRows, error: sentError } = await supabase
+        .from("outreach_sent_records")
+        .select(SENT_RECORD_COLUMNS)
+        .eq("user_id", userId)
+        .eq("source", "imap_sent")
+        .order("sent_at", { ascending: false })
+        .limit(2000)
+        .returns<OutreachSentRecordDbRow[]>();
+
+      if (!sentError && sentRows) {
+        sentRecords = sentRows.map(mapSentRecordRow);
+      }
+    } catch {
+      // 防重历史读取失败时不阻塞导入
+    }
+
+    const { remaining, skippedAlreadySent } = partitionAlreadySentLeads(leads, sentRecords);
+    if (remaining.length === 0) {
+      return {
+        ok: true,
+        inserted: [],
+        enriched: [],
+        skippedAlreadySent,
+        skippedDuplicates: 0,
+      };
+    }
+
+    const rows: Database["public"]["Tables"]["outreach_leads"]["Insert"][] = remaining.map(
+      (lead) => ({
+        user_id: userId,
+        company_name: lead.companyName,
+        website_url: lead.websiteUrl,
+        normalized_domain: lead.normalizedDomain,
+        source: lead.source,
+        source_url: lead.sourceUrl ?? null,
+        location: lead.location ?? null,
+        team_size: lead.teamSize ?? null,
+        contact_name: lead.contactName ?? null,
+        contact_email: lead.contactEmail ?? null,
+        notes: lead.notes ?? null,
+      }),
+    );
 
     const { data, error } = await supabase
       .from("outreach_leads")
@@ -292,7 +339,7 @@ export async function insertOutreachLeads(
     const insertedDomains = new Set(inserted.map((item) => item.normalizedDomain));
 
     // 对已存在域名的重复记录，若库中对应字段为空且新导入携带有效值，则仅补全缺失字段，绝不覆盖已有值
-    const enrichCandidates = leads.filter(
+    const enrichCandidates = remaining.filter(
       (lead) =>
         !insertedDomains.has(lead.normalizedDomain) &&
         Boolean(lead.location?.trim() || lead.teamSize?.trim() || lead.contactEmail?.trim()),
@@ -362,7 +409,8 @@ export async function insertOutreachLeads(
       ok: true,
       inserted,
       enriched,
-      skippedDuplicates: Math.max(0, leads.length - inserted.length - enriched.length),
+      skippedAlreadySent,
+      skippedDuplicates: Math.max(0, remaining.length - inserted.length - enriched.length),
     };
   } catch {
     return { ok: false, message: "Failed to save leads to database." };

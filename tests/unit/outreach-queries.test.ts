@@ -43,12 +43,12 @@ function makeLeadRow(overrides: Partial<Record<string, unknown>> = {}) {
   };
 }
 
-describe("insertOutreachLeads enrichment on existing domains", () => {
+describe("insertOutreachLeads enrichment and pre-import sent filtering", () => {
   beforeEach(() => {
     createServerSupabaseClientMock.mockReset();
   });
 
-  it("inserts new domains, enriches missing location on existing ones, and preserves non-empty locations", async () => {
+  it("auto-skips leads in outreach_sent_records, inserts new domains, and enriches missing locations on existing ones", async () => {
     const newRow = makeLeadRow({
       id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
       company_name: "Brand New Co",
@@ -82,43 +82,85 @@ describe("insertOutreachLeads enrichment on existing domains", () => {
       team_size: "10 - 49",
     });
 
+    const sentRecordRows = [
+      {
+        id: "rec-sent-1",
+        fingerprint: "imap:sent-1:sales@already-emailed.io",
+        recipient_email: "sales@already-emailed.io",
+        recipient_domain: "already-emailed.io",
+        subject: "Past outreach",
+        sent_at: "2026-12-08T10:00:00.000Z",
+        source: "imap_sent",
+        mailbox: "Sent",
+      },
+    ];
+
+    const upsertedPayloads: Array<Array<Record<string, unknown>>> = [];
     const updatePayloads: Array<Record<string, unknown>> = [];
 
     const stubClient = {
-      from: () => ({
-        upsert: () => ({
-          select: () => ({
-            returns: async () => ({ data: [newRow], error: null }),
-          }),
-        }),
-        select: () => ({
-          eq: () => ({
-            in: () => ({
-              returns: async () => ({
-                data: [existingMissingLocation, existingAlreadyFilled],
-                error: null,
-              }),
-            }),
-          }),
-        }),
-        update: (patch: Record<string, unknown>) => {
-          updatePayloads.push(patch);
+      from: (table: string) => {
+        if (table === "outreach_sent_records") {
           return {
-            eq: () => ({
+            select: () => ({
               eq: () => ({
-                select: () => ({
-                  maybeSingle: async () => ({ data: enrichedRow, error: null }),
+                eq: () => ({
+                  order: () => ({
+                    limit: () => ({
+                      returns: async () => ({ data: sentRecordRows, error: null }),
+                    }),
+                  }),
                 }),
               }),
             }),
           };
-        },
-      }),
+        }
+
+        return {
+          upsert: (payload: Array<Record<string, unknown>>) => {
+            upsertedPayloads.push(payload);
+            return {
+              select: () => ({
+                returns: async () => ({ data: [newRow], error: null }),
+              }),
+            };
+          },
+          select: () => ({
+            eq: () => ({
+              in: () => ({
+                returns: async () => ({
+                  data: [existingMissingLocation, existingAlreadyFilled],
+                  error: null,
+                }),
+              }),
+            }),
+          }),
+          update: (patch: Record<string, unknown>) => {
+            updatePayloads.push(patch);
+            return {
+              eq: () => ({
+                eq: () => ({
+                  select: () => ({
+                    maybeSingle: async () => ({ data: enrichedRow, error: null }),
+                  }),
+                }),
+              }),
+            };
+          },
+        };
+      },
     };
 
     createServerSupabaseClientMock.mockResolvedValue(stubClient);
 
     const result = await insertOutreachLeads(USER_ID, [
+      {
+        companyName: "Already Emailed Co",
+        websiteUrl: "https://already-emailed.io",
+        normalizedDomain: "already-emailed.io",
+        source: "bookmarklet",
+        location: "New York, NY",
+      },
       {
         companyName: "Brand New Co",
         websiteUrl: "https://brandnew.co",
@@ -145,6 +187,17 @@ describe("insertOutreachLeads enrichment on existing domains", () => {
 
     expect(result.ok).toBe(true);
     if (result.ok) {
+      // 命中 imap_sent 历史记录的机构在 upsert 之前已被自动过滤
+      expect(result.skippedAlreadySent).toHaveLength(1);
+      expect(result.skippedAlreadySent[0]).toMatchObject({
+        companyName: "Already Emailed Co",
+        normalizedDomain: "already-emailed.io",
+        matchedEmail: "sales@already-emailed.io",
+      });
+      expect(upsertedPayloads[0].map((r) => r.normalized_domain)).not.toContain(
+        "already-emailed.io",
+      );
+
       expect(result.inserted).toHaveLength(1);
       expect(result.inserted[0].normalizedDomain).toBe("brandnew.co");
 

@@ -4,6 +4,7 @@ import { z } from "zod";
 import { getCurrentUser } from "@/lib/auth/user";
 import { decodeBookmarkletBatch } from "@/lib/outreach/bookmarklet";
 import { isOutreachEnabledServer } from "@/lib/outreach/feature";
+import { resolveImapConfig, syncImapSentRecords } from "@/lib/outreach/imap";
 import {
   isDirectoryDomain,
   MAX_OUTREACH_BATCH_SIZE,
@@ -12,7 +13,12 @@ import {
   parseLeadsCsv,
   type ParsedLeadInput,
 } from "@/lib/outreach/parsers";
-import { insertOutreachLeads, listOutreachLeads } from "@/lib/outreach/queries";
+import {
+  insertOutreachLeads,
+  listOutreachLeads,
+  listOutreachSentRecords,
+  upsertOutreachSentRecords,
+} from "@/lib/outreach/queries";
 
 const structuredLeadSchema = z.object({
   companyName: z.string().trim().min(1).max(200),
@@ -128,6 +134,25 @@ export async function POST(request: Request) {
     );
   }
 
+  let refreshedSentRecords: Awaited<ReturnType<typeof listOutreachSentRecords>> | null = null;
+  if (parsed.data.mode === "bookmarklet") {
+    const imapConfig = resolveImapConfig();
+    if (imapConfig) {
+      try {
+        const syncRes = await syncImapSentRecords(imapConfig, {
+          daysBack: 30,
+          maxMessages: 150,
+        });
+        if (syncRes.ok) {
+          await upsertOutreachSentRecords(current.user.id, syncRes.records);
+          refreshedSentRecords = await listOutreachSentRecords(current.user.id, 1000);
+        }
+      } catch {
+        // IMAP 实时刷新失败时优雅降级，继续使用数据库已有防重记录
+      }
+    }
+  }
+
   const result = await insertOutreachLeads(current.user.id, leadsToInsert);
   if (!result.ok) {
     return NextResponse.json({ error: result.message }, { status: 500 });
@@ -139,6 +164,11 @@ export async function POST(request: Request) {
     insertedCount: result.inserted.length,
     enriched: result.enriched,
     enrichedCount: result.enriched.length,
+    skippedAlreadySent: result.skippedAlreadySent,
+    skippedAlreadySentCount: result.skippedAlreadySent.length,
     skippedDuplicates: result.skippedDuplicates,
+    ...(refreshedSentRecords && refreshedSentRecords.ok
+      ? { sentRecords: refreshedSentRecords.records }
+      : {}),
   });
 }
