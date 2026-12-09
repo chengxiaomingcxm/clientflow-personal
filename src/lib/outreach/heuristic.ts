@@ -10,11 +10,15 @@ import type { OutreachFitVerdict } from "@/types/database";
  */
 
 export const outreachEvaluationSchema = z.object({
-  fitScore: z.number().int().min(0).max(100),
+  fitScore: z.coerce
+    .number()
+    .finite()
+    .transform((val) => Math.round(val))
+    .pipe(z.number().int().min(0).max(100)),
   fitVerdict: z.enum(["strong_fit", "possible_fit", "skip"]),
   fitSummary: z.string().trim().min(1).max(600),
-  painPoints: z.array(z.string().trim().min(1).max(200)).max(5),
-  suggestedContactEmail: z.string().trim().max(200),
+  painPoints: z.array(z.string().trim().min(1).max(200)).max(5).default([]),
+  suggestedContactEmail: z.string().trim().max(200).default(""),
   detectedLocation: z.string().trim().max(160).default(""),
   emailSubject: z.string().trim().min(1).max(200),
   emailBody: z.string().trim().min(1).max(3000),
@@ -31,6 +35,14 @@ export type OutreachProfileInput = {
   emailSignature: string;
   emailLanguage: "en" | "zh";
 };
+
+/** 判断开发者画像是否明确偏好异步/书面沟通（避免语音或视频会议）。 */
+export function prefersAsyncCommunication(profile: OutreachProfileInput): boolean {
+  const corpus = `${profile.headline} ${profile.idealClientCriteria} ${profile.emailSignature}`;
+  return /(async|async-first|asynchronous|written specs|no calls|no live calls|no meetings|without live|rather than[^\n.]*calls|voice\/video|text-based|translation|translator|异步|书面|文字沟通|不语音|不开会|不打电话|靠翻译|翻译沟通)/i.test(
+    corpus,
+  );
+}
 
 export function evaluateLeadHeuristically({
   companyName,
@@ -110,6 +122,10 @@ export function evaluateLeadHeuristically({
     profile.emailSignature.trim() || [senderName, headline, portfolio].filter(Boolean).join("\n");
 
   const isZhEmail = profile.emailLanguage === "zh";
+  const isAsyncPreferred = prefersAsyncCommunication(profile);
+  const introRoleStatement = /^independent\b/i.test(headline)
+    ? `I'm an ${headline}`
+    : `I'm an independent ${headline}`;
 
   const emailSubject = isZhEmail
     ? `合作探讨：为 ${companyName} 提供独立全栈开发支持`
@@ -125,7 +141,9 @@ export function evaluateLeadHeuristically({
         "如果你们近期有项目排期紧张或缺少专职前端/全栈开发支持，我很乐意以按项目或外包协作者的方式快速补位。",
         portfolio ? `作品集与过往案例参考：${portfolio}` : "",
         "",
-        "期待有机会简短交流 10 分钟！",
+        isAsyncPreferred
+          ? "如果方便，欢迎直接回复本邮件并附上需求文档或 Figma 链接——我们可以全程通过邮件与文档异步高效协作。"
+          : "期待有机会简短交流 10 分钟！",
         "",
         signature,
       ]
@@ -135,12 +153,14 @@ export function evaluateLeadHeuristically({
         `Hi ${companyName} team,`,
         "",
         `I came across your work at ${websiteUrl} and really liked your studio's design direction.`,
-        `I'm an independent ${headline} specializing in ${skills}. I partner with design-led agencies as a reliable white-label or overflow engineering partner when client projects require custom full-stack builds, Next.js apps, or AI workflows.`,
+        `${introRoleStatement} specializing in ${skills}. I partner with design-led agencies as a reliable white-label or overflow engineering partner when client projects require custom full-stack builds, Next.js apps, or AI workflows.`,
         "",
         "If your team ever needs extra engineering capacity without adding full-time headcount, I'd love to share a few recent builds and see if I can help on an upcoming project.",
         portfolio ? `Portfolio: ${portfolio}` : "",
         "",
-        "Open to a quick 10-minute intro chat?",
+        isAsyncPreferred
+          ? "If you have an upcoming project where an async engineering partner could help, feel free to reply here with a brief scope or Figma link."
+          : "Open to a quick 10-minute intro chat?",
         "",
         signature,
       ]

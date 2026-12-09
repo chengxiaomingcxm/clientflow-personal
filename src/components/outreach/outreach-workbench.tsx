@@ -464,7 +464,15 @@ export function OutreachWorkbench({
     }
   }
 
-  async function evaluateSingleLead(leadId: string) {
+  async function evaluateSingleLead(
+    leadId: string,
+    showNotice = true,
+  ): Promise<{
+    ok: boolean;
+    mode?: "llm" | "heuristic";
+    model?: string;
+    fallbackReason?: string | null;
+  }> {
     setEvaluatingIds((prev) => new Set(prev).add(leadId));
     try {
       const byok = aiApiKey.trim()
@@ -480,6 +488,8 @@ export function OutreachWorkbench({
         ok?: boolean;
         lead?: OutreachLead;
         mode?: "llm" | "heuristic";
+        model?: string;
+        fallbackReason?: string | null;
         scrapeOk?: boolean;
         error?: string;
       };
@@ -489,15 +499,41 @@ export function OutreachWorkbench({
           variant: "destructive",
           text: data.error ?? (isZh ? "评估线索失败。" : "Failed to evaluate lead."),
         });
-        return;
+        return { ok: false };
       }
 
       setLeads((prev) => prev.map((item) => (item.id === leadId ? data.lead! : item)));
+
+      if (showNotice) {
+        if (data.mode === "llm") {
+          setNotice({
+            variant: "default",
+            text: isZh
+              ? `已完成「${data.lead.companyName}」官网抓取与定制写信（由 AI 模型 ${data.model ?? "LLM"} 生成）。`
+              : `Evaluated "${data.lead.companyName}" using AI model (${data.model ?? "LLM"}).`,
+          });
+        } else {
+          setNotice({
+            variant: "default",
+            text: isZh
+              ? `已完成「${data.lead.companyName}」评估，但本次降级为本地启发式模板（原因：${data.fallbackReason ?? "未配置 AI 密钥"}）。`
+              : `Evaluated "${data.lead.companyName}" with local heuristic template (${data.fallbackReason ?? "AI unavailable"}).`,
+          });
+        }
+      }
+
+      return {
+        ok: true,
+        mode: data.mode,
+        model: data.model,
+        fallbackReason: data.fallbackReason ?? null,
+      };
     } catch {
       setNotice({
         variant: "destructive",
         text: isZh ? "评估时网络异常。" : "Network error while evaluating lead.",
       });
+      return { ok: false };
     } finally {
       setEvaluatingIds((prev) => {
         const next = new Set(prev);
@@ -514,17 +550,44 @@ export function OutreachWorkbench({
     setNotice(null);
     setBatchProgress({ current: 0, total: queue.length });
 
+    let llmCount = 0;
+    let heuristicCount = 0;
+    let failedCount = 0;
+    let lastFallbackReason: string | null = null;
+    let lastLlmModel = "";
+
     for (let i = 0; i < queue.length; i += 1) {
       setBatchProgress({ current: i + 1, total: queue.length });
-      await evaluateSingleLead(queue[i].id);
+      const res = await evaluateSingleLead(queue[i].id, false);
+      if (!res.ok) {
+        failedCount += 1;
+      } else if (res.mode === "llm") {
+        llmCount += 1;
+        lastLlmModel = res.model ?? lastLlmModel;
+      } else {
+        heuristicCount += 1;
+        if (res.fallbackReason) {
+          lastFallbackReason = res.fallbackReason;
+        }
+      }
     }
 
     setBatchProgress(null);
+
+    const summaryPartsZh: string[] = [];
+    if (llmCount > 0) summaryPartsZh.push(`AI 模型(${lastLlmModel || "LLM"}) ${llmCount} 家`);
+    if (heuristicCount > 0) {
+      summaryPartsZh.push(
+        `本地规则模板 ${heuristicCount} 家${lastFallbackReason ? `（原因：${lastFallbackReason}）` : ""}`,
+      );
+    }
+    if (failedCount > 0) summaryPartsZh.push(`失败 ${failedCount} 家`);
+
     setNotice({
-      variant: "default",
+      variant: failedCount === queue.length ? "destructive" : "default",
       text: isZh
-        ? `已完成 ${queue.length} 家机构的官网抓取、邮箱提取与 AI 评分写信。`
-        : `Completed AI evaluation & email drafting for ${queue.length} leads.`,
+        ? `批量评估完成（共 ${queue.length} 家）：${summaryPartsZh.join("，")}。`
+        : `Batch evaluation finished (${queue.length} leads): ${llmCount} via AI, ${heuristicCount} via heuristic${lastFallbackReason ? ` (${lastFallbackReason})` : ""}${failedCount > 0 ? `, ${failedCount} failed` : ""}.`,
     });
   }
 
@@ -1564,7 +1627,9 @@ export function OutreachWorkbench({
                 nowMs={nowMs}
                 userTimeZone={userTimeZone}
                 isEvaluating={evaluatingIds.has(lead.id)}
-                onEvaluate={evaluateSingleLead}
+                onEvaluate={async (leadId) => {
+                  await evaluateSingleLead(leadId, true);
+                }}
                 onPatch={handlePatchLead}
                 onConvert={handleConvertLead}
                 onDelete={handleDeleteLead}

@@ -60,7 +60,7 @@ export async function POST(request: Request) {
     ? scraped.textSummary
     : (lead.websiteSummary ?? lead.notes ?? "");
 
-  const { evaluation, mode, model } = await evaluateOutreachLead({
+  const { evaluation, mode, model, fallbackReason } = await evaluateOutreachLead({
     companyName: lead.companyName,
     websiteUrl: lead.websiteUrl,
     websiteSummary,
@@ -107,6 +107,7 @@ export async function POST(request: Request) {
     lead: updated.lead,
     mode,
     model,
+    fallbackReason,
     scrapeOk: scraped.ok,
     scrapeMessage: scraped.ok ? null : scraped.message,
   });

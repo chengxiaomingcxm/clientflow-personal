@@ -5,7 +5,11 @@ import {
   decodeBookmarkletBatch,
   encodeBookmarkletBatch,
 } from "@/lib/outreach/bookmarklet";
-import { outreachEvaluationSchema, evaluateLeadHeuristically } from "@/lib/outreach/heuristic";
+import {
+  evaluateLeadHeuristically,
+  outreachEvaluationSchema,
+  prefersAsyncCommunication,
+} from "@/lib/outreach/heuristic";
 import { isOutreachEnabledClient, isOutreachEnabledServer } from "@/lib/outreach/feature";
 import { buildFoxmailMailto, SAFE_MAILTO_URL_LIMIT } from "@/lib/outreach/mailto";
 import {
@@ -283,5 +287,55 @@ describe("outreach heuristic evaluator", () => {
     expect(result.suggestedContactEmail).toBe("hello@lumenbrand.studio");
     expect(result.detectedLocation).toBe("Amsterdam");
     expect(result.emailBody).toContain("https://chengxiaoming.dev");
+    expect(result.emailBody).not.toMatch(/independent\s+Independent/i);
+  });
+
+  it("avoids live call CTAs when async/written communication is preferred and coerces decimal scores", () => {
+    const asyncProfile = {
+      senderName: "Chengming",
+      headline: "Independent Full-Stack & AI Engineer",
+      skills: "Next.js, FastAPI, SwiftUI",
+      portfolioUrl: "https://chengxiaoming.dev",
+      idealClientCriteria:
+        "Must be comfortable with async-first communication (written specs, email/Slack) rather than frequent live voice/video calls.",
+      emailSignature: "Best,\nChengming",
+      emailLanguage: "en" as const,
+    };
+
+    expect(prefersAsyncCommunication(asyncProfile)).toBe(true);
+
+    const enResult = evaluateLeadHeuristically({
+      companyName: "North Studio",
+      websiteUrl: "https://north.studio",
+      websiteSummary: "Brand & digital design studio in London.",
+      discoveredEmails: ["hello@north.studio"],
+      teamSize: "10-49",
+      profile: asyncProfile,
+    });
+    expect(enResult.emailBody).not.toContain("10-minute intro chat");
+    expect(enResult.emailBody).not.toMatch(/independent\s+Independent/i);
+    expect(enResult.emailBody).toContain("async engineering partner");
+
+    const zhResult = evaluateLeadHeuristically({
+      companyName: "North Studio",
+      websiteUrl: "https://north.studio",
+      websiteSummary: "Brand & digital design studio",
+      discoveredEmails: ["hello@north.studio"],
+      profile: { ...asyncProfile, emailLanguage: "zh" },
+    });
+    expect(zhResult.emailBody).not.toContain("10 分钟");
+    expect(zhResult.emailBody).toContain("邮件与文档异步高效协作");
+
+    const parsedDecimal = outreachEvaluationSchema.safeParse({
+      fitScore: "87.6",
+      fitVerdict: "strong_fit",
+      fitSummary: "Good fit.",
+      emailSubject: "Subject",
+      emailBody: "Body",
+    });
+    expect(parsedDecimal.success).toBe(true);
+    if (parsedDecimal.success) {
+      expect(parsedDecimal.data.fitScore).toBe(88);
+    }
   });
 });
