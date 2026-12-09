@@ -1,6 +1,15 @@
 import "server-only";
 
+import {
+  extractEmailDomain,
+  isFreeEmailDomain,
+  mergeAndSortDuplicateMatches,
+  normalizeEmailAddress,
+  type DuplicateMatch,
+  type OutreachSentRecord,
+} from "@/lib/outreach/duplicate-guard";
 import type { OutreachProfileInput } from "@/lib/outreach/heuristic";
+import type { NewOutreachSentRecordInput } from "@/lib/outreach/imap";
 import type { ParsedLeadInput } from "@/lib/outreach/parsers";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import type {
@@ -19,6 +28,10 @@ type OutreachProfileDbRow = Omit<
   "user_id"
 >;
 type OutreachLeadDbRow = Omit<Database["public"]["Tables"]["outreach_leads"]["Row"], "user_id">;
+type OutreachSentRecordDbRow = Omit<
+  Database["public"]["Tables"]["outreach_sent_records"]["Row"],
+  "user_id"
+>;
 
 export type OutreachProfile = OutreachProfileInput & {
   updatedAt: string | null;
@@ -400,5 +413,254 @@ export async function deleteOutreachLead(
     return { ok: true };
   } catch {
     return { ok: false, message: "Could not delete outreach lead." };
+  }
+}
+
+const SENT_RECORD_COLUMNS =
+  "id, fingerprint, recipient_email, recipient_domain, subject, sent_at, source, mailbox";
+
+function mapSentRecordRow(row: OutreachSentRecordDbRow): OutreachSentRecord {
+  return {
+    id: row.id,
+    fingerprint: row.fingerprint,
+    recipientEmail: row.recipient_email,
+    recipientDomain: row.recipient_domain,
+    subject: row.subject,
+    sentAt: row.sent_at,
+    source: row.source,
+    mailbox: row.mailbox,
+  };
+}
+
+export async function listOutreachSentRecords(
+  userId: string,
+  limit = 1000,
+): Promise<{ ok: true; records: OutreachSentRecord[] } | { ok: false; message: string }> {
+  try {
+    const supabase = await createServerSupabaseClient();
+    const { data, error } = await supabase
+      .from("outreach_sent_records")
+      .select(SENT_RECORD_COLUMNS)
+      .eq("user_id", userId)
+      .order("sent_at", { ascending: false })
+      .limit(limit)
+      .returns<OutreachSentRecordDbRow[]>();
+
+    if (error) {
+      return { ok: false, message: "Sent guard history table is unavailable." };
+    }
+
+    return { ok: true, records: (data ?? []).map(mapSentRecordRow) };
+  } catch {
+    return { ok: false, message: "Sent guard history table is unavailable." };
+  }
+}
+
+export async function upsertOutreachSentRecords(
+  userId: string,
+  records: NewOutreachSentRecordInput[],
+): Promise<
+  | { ok: true; records: OutreachSentRecord[]; upsertedCount: number }
+  | { ok: false; message: string }
+> {
+  if (records.length === 0) {
+    return { ok: true, records: [], upsertedCount: 0 };
+  }
+
+  try {
+    const supabase = await createServerSupabaseClient();
+    const rows: Database["public"]["Tables"]["outreach_sent_records"]["Insert"][] = records.map(
+      (rec) => ({
+        user_id: userId,
+        fingerprint: rec.fingerprint.slice(0, 200),
+        recipient_email: rec.recipientEmail.toLowerCase().slice(0, 255),
+        recipient_domain: rec.recipientDomain.toLowerCase().slice(0, 255),
+        subject: rec.subject ? rec.subject.slice(0, 300) : null,
+        sent_at: rec.sentAt,
+        source: rec.source,
+        mailbox: rec.mailbox ? rec.mailbox.slice(0, 200) : null,
+      }),
+    );
+
+    const saved: OutreachSentRecord[] = [];
+    const CHUNK_SIZE = 200;
+    for (let i = 0; i < rows.length; i += CHUNK_SIZE) {
+      const chunk = rows.slice(i, i + CHUNK_SIZE);
+      const { data, error } = await supabase
+        .from("outreach_sent_records")
+        .upsert(chunk, { onConflict: "user_id,fingerprint" })
+        .select(SENT_RECORD_COLUMNS)
+        .returns<OutreachSentRecordDbRow[]>();
+
+      if (error) {
+        return { ok: false, message: "Failed to save sent email records." };
+      }
+
+      if (data) {
+        for (const row of data) {
+          saved.push(mapSentRecordRow(row));
+        }
+      }
+    }
+
+    return { ok: true, records: saved, upsertedCount: saved.length };
+  } catch {
+    return { ok: false, message: "Failed to save sent email records." };
+  }
+}
+
+/**
+ * 查询站内 `outreach_leads` 与 `outreach_sent_records` 中所有命中目标邮箱或公司主域名的历史发信记录。
+ */
+export async function findDatabaseDuplicateMatches(
+  userId: string,
+  {
+    recipientEmail,
+    companyDomain,
+  }: {
+    recipientEmail?: string | null;
+    companyDomain?: string | null;
+  },
+): Promise<DuplicateMatch[]> {
+  const targetEmail = normalizeEmailAddress(recipientEmail);
+  const cleanDomain = (companyDomain ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/^www\./, "");
+  const safeDomain = cleanDomain && !isFreeEmailDomain(cleanDomain) ? cleanDomain : "";
+
+  if (!targetEmail && !safeDomain) {
+    return [];
+  }
+
+  try {
+    const supabase = await createServerSupabaseClient();
+    const matches: DuplicateMatch[] = [];
+
+    const sentLeadsPromise = supabase
+      .from("outreach_leads")
+      .select(
+        "id, company_name, normalized_domain, contact_email, email_subject, sent_at, updated_at, status",
+      )
+      .eq("user_id", userId)
+      .or("status.in.(sent,replied,converted),sent_at.not.is.null")
+      .returns<
+        Array<{
+          id: string;
+          company_name: string;
+          normalized_domain: string;
+          contact_email: string | null;
+          email_subject: string | null;
+          sent_at: string | null;
+          updated_at: string;
+          status: OutreachLeadStatus;
+        }>
+      >();
+
+    const exactRecordPromise = targetEmail
+      ? supabase
+          .from("outreach_sent_records")
+          .select(SENT_RECORD_COLUMNS)
+          .eq("user_id", userId)
+          .eq("recipient_email", targetEmail)
+          .order("sent_at", { ascending: false })
+          .limit(20)
+          .returns<OutreachSentRecordDbRow[]>()
+      : Promise.resolve({ data: [] as OutreachSentRecordDbRow[], error: null });
+
+    const domainRecordPromise = safeDomain
+      ? supabase
+          .from("outreach_sent_records")
+          .select(SENT_RECORD_COLUMNS)
+          .eq("user_id", userId)
+          .eq("recipient_domain", safeDomain)
+          .order("sent_at", { ascending: false })
+          .limit(20)
+          .returns<OutreachSentRecordDbRow[]>()
+      : Promise.resolve({ data: [] as OutreachSentRecordDbRow[], error: null });
+
+    const [leadsRes, exactRecRes, domainRecRes] = await Promise.all([
+      sentLeadsPromise,
+      exactRecordPromise,
+      domainRecordPromise,
+    ]);
+
+    if (!leadsRes.error && leadsRes.data) {
+      for (const row of leadsRes.data) {
+        const rowEmail = normalizeEmailAddress(row.contact_email);
+        const rowDomain = row.normalized_domain
+          .trim()
+          .toLowerCase()
+          .replace(/^www\./, "");
+        const rowEmailDomain = extractEmailDomain(rowEmail);
+        const sentAt = row.sent_at ?? row.updated_at;
+
+        if (targetEmail && rowEmail === targetEmail) {
+          matches.push({
+            id: `crm:${row.id}`,
+            matchType: "exact_email",
+            source: "crm_lead",
+            recipientEmail: rowEmail,
+            recipientDomain: rowDomain || rowEmailDomain,
+            companyName: row.company_name,
+            subject: row.email_subject,
+            sentAt,
+          });
+        } else if (
+          safeDomain &&
+          (rowDomain === safeDomain ||
+            (rowEmailDomain === safeDomain && !isFreeEmailDomain(rowEmailDomain)))
+        ) {
+          matches.push({
+            id: `crm:${row.id}`,
+            matchType: "same_domain",
+            source: "crm_lead",
+            recipientEmail: rowEmail || row.normalized_domain,
+            recipientDomain: rowDomain || rowEmailDomain,
+            companyName: row.company_name,
+            subject: row.email_subject,
+            sentAt,
+          });
+        }
+      }
+    }
+
+    const recordRows = [...(exactRecRes.data ?? []), ...(domainRecRes.data ?? [])];
+    for (const row of recordRows) {
+      const recEmail = normalizeEmailAddress(row.recipient_email);
+      const recDomain = row.recipient_domain
+        .trim()
+        .toLowerCase()
+        .replace(/^www\./, "");
+      const source = row.source === "imap_sent" ? "imap_synced" : "foxmail_launch";
+
+      if (targetEmail && recEmail === targetEmail) {
+        matches.push({
+          id: row.id,
+          matchType: "exact_email",
+          source,
+          recipientEmail: recEmail,
+          recipientDomain: recDomain,
+          subject: row.subject,
+          sentAt: row.sent_at,
+          mailbox: row.mailbox,
+        });
+      } else if (safeDomain && recDomain === safeDomain && !isFreeEmailDomain(recDomain)) {
+        matches.push({
+          id: row.id,
+          matchType: "same_domain",
+          source,
+          recipientEmail: recEmail || row.recipient_email,
+          recipientDomain: recDomain,
+          subject: row.subject,
+          sentAt: row.sent_at,
+          mailbox: row.mailbox,
+        });
+      }
+    }
+
+    return mergeAndSortDuplicateMatches(matches);
+  } catch {
+    return [];
   }
 }

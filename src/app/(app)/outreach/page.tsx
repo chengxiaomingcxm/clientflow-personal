@@ -9,7 +9,12 @@ import { getCurrentUser } from "@/lib/auth/user";
 import { getServerLocale } from "@/lib/i18n/server";
 import { getDiscoveryProviderStatus } from "@/lib/outreach/discovery";
 import { isOutreachEnabledServer } from "@/lib/outreach/feature";
-import { getOutreachProfile, listOutreachLeads } from "@/lib/outreach/queries";
+import { isServerImapConfigured } from "@/lib/outreach/imap";
+import {
+  getOutreachProfile,
+  listOutreachLeads,
+  listOutreachSentRecords,
+} from "@/lib/outreach/queries";
 
 export async function generateMetadata(): Promise<Metadata> {
   if (!isOutreachEnabledServer()) {
@@ -37,9 +42,10 @@ export default async function OutreachPage() {
     redirect(buildLoginPath("/outreach"));
   }
 
-  const [profile, leadsResult] = await Promise.all([
+  const [profile, leadsResult, sentRecordsResult] = await Promise.all([
     getOutreachProfile(current.user.id),
     listOutreachLeads(current.user.id),
+    listOutreachSentRecords(current.user.id, 1000),
   ]);
 
   if (!leadsResult.ok) {
@@ -61,8 +67,10 @@ export default async function OutreachPage() {
     <OutreachWorkbench
       initialProfile={profile}
       initialLeads={leadsResult.leads}
+      initialSentRecords={sentRecordsResult.ok ? sentRecordsResult.records : []}
       discoveryStatus={getDiscoveryProviderStatus()}
       serverAiConfigured={isAiProviderConfigured()}
+      serverImapConfigured={isServerImapConfigured()}
     />
   );
 }

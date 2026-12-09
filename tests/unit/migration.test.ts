@@ -50,8 +50,10 @@ const billingRbacSql =
   migrationFiles.find((file) => file.name.includes("billing_and_team_rbac"))?.sql ?? "";
 const aiAtomicCommitSql =
   migrationFiles.find((file) => file.name.includes("ai_intake_atomic_commit"))?.sql ?? "";
-const leadOutreachSql =
-  migrationFiles.find((file) => file.name.includes("lead_outreach"))?.sql ?? "";
+const leadOutreachSql = migrationFiles
+  .filter((file) => file.name.includes("lead_outreach"))
+  .map((file) => file.sql)
+  .join("\n");
 const TENANT_TABLES = ["profiles", "clients", "projects", "tasks"] as const;
 
 type Policy = { table: string; command: string; role: string; body: string };
@@ -311,7 +313,7 @@ describe("AI intake atomic commit migration", () => {
 });
 
 describe("lead outreach migration", () => {
-  const OUTREACH_TABLES = ["outreach_profiles", "outreach_leads"] as const;
+  const OUTREACH_TABLES = ["outreach_profiles", "outreach_leads", "outreach_sent_records"] as const;
 
   it("enables RLS, revokes anon privileges, and adds all 4 owner policies", () => {
     for (const table of OUTREACH_TABLES) {

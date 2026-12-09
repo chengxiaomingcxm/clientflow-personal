@@ -8,14 +8,19 @@ import {
   Copy,
   FileSpreadsheet,
   Globe,
+  RefreshCw,
   Search,
+  Settings2,
   Sparkles,
   UserCheck,
 } from "lucide-react";
 import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 
 import { useLocale } from "@/components/i18n/locale-provider";
-import { OutreachLeadCard } from "@/components/outreach/outreach-lead-card";
+import {
+  OutreachLeadCard,
+  type DuplicateCheckResult,
+} from "@/components/outreach/outreach-lead-card";
 import { useClientClock } from "@/components/outreach/use-client-clock";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -25,6 +30,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { buildClutchBookmarkletCode } from "@/lib/outreach/bookmarklet";
 import type { DiscoveryProvider, DiscoveryProviderStatus } from "@/lib/outreach/discovery";
+import type { OutreachSentRecord } from "@/lib/outreach/duplicate-guard";
 import type { OutreachLead, OutreachProfile } from "@/lib/outreach/queries";
 import { getSendTimeRecommendation } from "@/lib/outreach/timezone";
 import { cn } from "@/lib/utils";
@@ -98,22 +104,49 @@ function mergeImportedLeads(
   return inserted && inserted.length > 0 ? [...inserted, ...updatedPrev] : updatedPrev;
 }
 
+function mergeSentRecordsList(
+  prev: OutreachSentRecord[],
+  incoming?: OutreachSentRecord[],
+): OutreachSentRecord[] {
+  if (!incoming || incoming.length === 0) return prev;
+  const byKey = new Map<string, OutreachSentRecord>();
+  for (const rec of [...incoming, ...prev]) {
+    byKey.set(rec.fingerprint || rec.id, rec);
+  }
+  return Array.from(byKey.values()).sort(
+    (a, b) => new Date(b.sentAt).getTime() - new Date(a.sentAt).getTime(),
+  );
+}
+
+const IMAP_PRESETS = [
+  { labelZh: "QQ / Foxmail 个人", labelEn: "QQ / Foxmail", host: "imap.qq.com", port: 993 },
+  { labelZh: "腾讯企业邮", labelEn: "Tencent Exmail", host: "imap.exmail.qq.com", port: 993 },
+  { labelZh: "网易 163", labelEn: "163 Mail", host: "imap.163.com", port: 993 },
+  { labelZh: "Gmail", labelEn: "Gmail", host: "imap.gmail.com", port: 993 },
+  { labelZh: "iCloud", labelEn: "iCloud", host: "imap.mail.me.com", port: 993 },
+] as const;
+
 export function OutreachWorkbench({
   initialProfile,
   initialLeads,
+  initialSentRecords,
   discoveryStatus,
   serverAiConfigured,
+  serverImapConfigured,
 }: {
   initialProfile: OutreachProfile;
   initialLeads: OutreachLead[];
+  initialSentRecords: OutreachSentRecord[];
   discoveryStatus: DiscoveryProviderStatus;
   serverAiConfigured: boolean;
+  serverImapConfigured: boolean;
 }) {
   const { locale } = useLocale();
   const isZh = locale === "zh";
   const { nowMs, userTimeZone } = useClientClock();
 
   const [leads, setLeads] = useState<OutreachLead[]>(initialLeads);
+  const [sentRecords, setSentRecords] = useState<OutreachSentRecord[]>(initialSentRecords);
   const [profile, setProfile] = useState<OutreachProfile>(initialProfile);
   const [showProfilePanel, setShowProfilePanel] = useState(!initialProfile.senderName);
   const [isSavingProfile, setIsSavingProfile] = useState(false);
@@ -162,6 +195,15 @@ export function OutreachWorkbench({
   const [aiApiKey, setAiApiKey] = useState("");
   const [aiBaseUrl, setAiBaseUrl] = useState("https://api.openai.com/v1");
   const [aiModel, setAiModel] = useState("gpt-4o-mini");
+
+  // 只读 IMAP 已发送同步 & 发信防重状态（可选内存 BYOK）
+  const [isSyncingImap, setIsSyncingImap] = useState(false);
+  const [showImapSettings, setShowImapSettings] = useState(false);
+  const [imapHost, setImapHost] = useState("imap.qq.com");
+  const [imapPort, setImapPort] = useState(993);
+  const [imapUser, setImapUser] = useState("");
+  const [imapPass, setImapPass] = useState("");
+  const [imapSentMailbox, setImapSentMailbox] = useState("");
 
   const bookmarkletCode = useMemo(() => buildClutchBookmarkletCode(appOrigin), [appOrigin]);
 
@@ -555,6 +597,153 @@ export function OutreachWorkbench({
       return;
     }
     setLeads((prev) => prev.filter((item) => item.id !== leadId));
+  }
+
+  function buildImapByokPayload() {
+    if (!imapHost.trim() || !imapUser.trim() || !imapPass) {
+      return undefined;
+    }
+    return {
+      host: imapHost.trim(),
+      port: imapPort,
+      user: imapUser.trim(),
+      pass: imapPass,
+      ...(imapSentMailbox.trim() ? { sentMailbox: imapSentMailbox.trim() } : {}),
+    };
+  }
+
+  async function handleSyncImap() {
+    const imapByok = buildImapByokPayload();
+    if (!serverImapConfigured && !imapByok) {
+      setShowImapSettings(true);
+      setNotice({
+        variant: "destructive",
+        text: isZh
+          ? "尚未配置服务端 IMAP 环境变量，请在下方展开「IMAP 设置」填入邮箱地址与授权码后再同步。"
+          : "IMAP credentials not configured yet. Enter your IMAP email & app password below.",
+      });
+      return;
+    }
+
+    setIsSyncingImap(true);
+    setNotice(null);
+    try {
+      const response = await fetch("/api/outreach/imap/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ daysBack: 180, ...(imapByok ? { imapByok } : {}) }),
+      });
+      const data = (await response.json()) as {
+        ok?: boolean;
+        mailbox?: string;
+        fetchedCount?: number;
+        syncedCount?: number;
+        records?: OutreachSentRecord[];
+        error?: string;
+      };
+
+      if (!response.ok || !data.ok) {
+        setNotice({
+          variant: "destructive",
+          text: data.error ?? (isZh ? "IMAP 同步失败。" : "IMAP sync failed."),
+        });
+        return;
+      }
+
+      if (data.records) {
+        setSentRecords(data.records);
+      }
+
+      setNotice({
+        variant: "default",
+        text: isZh
+          ? `已从邮箱「${data.mailbox ?? "Sent"}」只读扫描 ${data.fetchedCount ?? 0} 封已发送邮件，成功同步 ${data.syncedCount ?? 0} 条发信防重记录。`
+          : `Synced ${data.syncedCount ?? 0} recipient records from read-only folder "${data.mailbox ?? "Sent"}" (${data.fetchedCount ?? 0} messages scanned).`,
+      });
+    } catch {
+      setNotice({
+        variant: "destructive",
+        text: isZh ? "同步 IMAP 时发生网络异常。" : "Network error during IMAP sync.",
+      });
+    } finally {
+      setIsSyncingImap(false);
+    }
+  }
+
+  async function handleCheckDuplicate(params: {
+    leadId: string;
+    recipientEmail: string;
+    normalizedDomain: string;
+  }): Promise<DuplicateCheckResult> {
+    const imapByok = buildImapByokPayload();
+    try {
+      const response = await fetch("/api/outreach/check-duplicate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...params,
+          ...(imapByok ? { imapByok } : {}),
+        }),
+      });
+      const data = (await response.json()) as DuplicateCheckResult & {
+        newlyCachedRecords?: OutreachSentRecord[];
+      };
+
+      if (!response.ok || !data.ok) {
+        return {
+          ok: false,
+          hasDuplicates: false,
+          hasExactEmailMatch: false,
+          hasDomainMatch: false,
+          imapConfigured: false,
+          imapChecked: false,
+          imapError: data.error ?? null,
+          matches: [],
+          error: data.error ?? (isZh ? "防重接口返回异常。" : "Duplicate check failed."),
+        };
+      }
+
+      if (data.newlyCachedRecords && data.newlyCachedRecords.length > 0) {
+        setSentRecords((prev) => mergeSentRecordsList(prev, data.newlyCachedRecords));
+      }
+
+      return data;
+    } catch {
+      return {
+        ok: false,
+        hasDuplicates: false,
+        hasExactEmailMatch: false,
+        hasDomainMatch: false,
+        imapConfigured: false,
+        imapChecked: false,
+        imapError: isZh ? "网络异常，未能完成实时防重检查。" : "Network error checking duplicates.",
+        matches: [],
+        error: isZh ? "网络异常，未能完成实时防重检查。" : "Network error checking duplicates.",
+      };
+    }
+  }
+
+  async function handleRecordFoxmailLaunch(params: {
+    recipientEmail: string;
+    normalizedDomain: string;
+    subject: string;
+  }) {
+    try {
+      const response = await fetch("/api/outreach/launch-log", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(params),
+      });
+      const data = (await response.json()) as {
+        ok?: boolean;
+        record?: OutreachSentRecord | null;
+      };
+      if (response.ok && data.ok && data.record) {
+        setSentRecords((prev) => mergeSentRecordsList(prev, [data.record!]));
+      }
+    } catch {
+      // 忽略本地唤起日志写入网络错误
+    }
   }
 
   return (
@@ -1091,6 +1280,46 @@ export function OutreachWorkbench({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {sentRecords.length > 0 ? (
+              <span className="rounded-full border bg-muted/40 px-2.5 py-1 text-[11px] text-muted-foreground tabular-nums">
+                {isZh
+                  ? `已同步 ${sentRecords.length} 条防重记录`
+                  : `${sentRecords.length} sent guarded`}
+              </span>
+            ) : null}
+
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={isSyncingImap}
+              onClick={() => void handleSyncImap()}
+              className="gap-1.5"
+            >
+              <RefreshCw
+                className={cn("size-3.5", isSyncingImap && "animate-spin")}
+                aria-hidden="true"
+              />
+              {isSyncingImap
+                ? isZh
+                  ? "同步已发送中…"
+                  : "Syncing Sent…"
+                : isZh
+                  ? "同步 Foxmail 已发送 (IMAP)"
+                  : "Sync Sent (IMAP)"}
+            </Button>
+
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setShowImapSettings((prev) => !prev)}
+              className="gap-1.5"
+            >
+              <Settings2 className="size-3.5" aria-hidden="true" />
+              {isZh ? "IMAP 设置" : "IMAP Settings"}
+            </Button>
+
             <Button
               type="button"
               variant="outline"
@@ -1118,6 +1347,118 @@ export function OutreachWorkbench({
             </Button>
           </div>
         </div>
+
+        {showImapSettings ? (
+          <Card size="sm">
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm">
+                {isZh
+                  ? "IMAP 只读连接配置（核对 Foxmail 真实「已发送」文件夹）"
+                  : "Read-Only IMAP Settings (Sent Folder Sync & Live Guard)"}
+              </CardTitle>
+              <CardDescription className="text-xs">
+                {serverImapConfigured
+                  ? isZh
+                    ? "服务端已配置 OUTREACH_IMAP_* 环境变量，可直接点「同步 Foxmail 已发送」；若需临时切换其他邮箱，可在下方覆盖。"
+                    : "Server OUTREACH_IMAP_* env vars are active. Leave fields empty or fill below to override for this session."
+                  : isZh
+                    ? "仅以 IMAP EXAMINE 只读模式扫描收件人、主题与日期（绝不读取邮件正文）。QQ/Foxmail/163 邮箱请填写「IMAP 授权码」而非登录密码（仅存当前页面内存）。"
+                    : "Uses strict read-only EXAMINE mode (metadata only, never reads email body). Enter your IMAP app password / auth code in session memory."}
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <div className="flex flex-wrap gap-1.5">
+                {IMAP_PRESETS.map((preset) => (
+                  <Button
+                    key={preset.host}
+                    type="button"
+                    size="sm"
+                    variant={imapHost === preset.host ? "default" : "outline"}
+                    onClick={() => {
+                      setImapHost(preset.host);
+                      setImapPort(preset.port);
+                    }}
+                  >
+                    {isZh ? preset.labelZh : preset.labelEn}
+                  </Button>
+                ))}
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-5">
+                <div className="space-y-1 sm:col-span-2">
+                  <Label htmlFor="imap-host">{isZh ? "IMAP 服务器" : "IMAP Host"}</Label>
+                  <Input
+                    id="imap-host"
+                    value={imapHost}
+                    onChange={(e) => setImapHost(e.target.value)}
+                    placeholder="imap.qq.com"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="imap-port">{isZh ? "端口" : "Port"}</Label>
+                  <Input
+                    id="imap-port"
+                    type="number"
+                    value={imapPort}
+                    onChange={(e) => setImapPort(Number(e.target.value) === 143 ? 143 : 993)}
+                  />
+                </div>
+                <div className="space-y-1 sm:col-span-2">
+                  <Label htmlFor="imap-user">{isZh ? "邮箱账号" : "Email Address"}</Label>
+                  <Input
+                    id="imap-user"
+                    type="email"
+                    value={imapUser}
+                    onChange={(e) => setImapUser(e.target.value)}
+                    placeholder="contact@chengxiaoming.dev"
+                  />
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div className="space-y-1 sm:col-span-2">
+                  <Label htmlFor="imap-pass">
+                    {isZh ? "IMAP 授权码 / 应用密码（仅内存）" : "IMAP Auth Code / App Password"}
+                  </Label>
+                  <Input
+                    id="imap-pass"
+                    type="password"
+                    autoComplete="off"
+                    value={imapPass}
+                    onChange={(e) => setImapPass(e.target.value)}
+                    placeholder="••••••••"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="imap-sent-box">
+                    {isZh ? "已发送文件夹名（可选，默认自动探测）" : "Sent Folder (optional)"}
+                  </Label>
+                  <Input
+                    id="imap-sent-box"
+                    value={imapSentMailbox}
+                    onChange={(e) => setImapSentMailbox(e.target.value)}
+                    placeholder={isZh ? "留空自动探测 \\Sent" : "Auto-detect \\Sent"}
+                  />
+                </div>
+              </div>
+
+              <Button
+                type="button"
+                size="sm"
+                disabled={isSyncingImap}
+                onClick={() => void handleSyncImap()}
+              >
+                {isSyncingImap
+                  ? isZh
+                    ? "正在只读扫描…"
+                    : "Scanning Sent…"
+                  : isZh
+                    ? "立即只读同步已发送邮件"
+                    : "Sync Sent Mailbox Now"}
+              </Button>
+            </CardContent>
+          </Card>
+        ) : null}
 
         {showAiByok ? (
           <Card size="sm">
@@ -1219,6 +1560,7 @@ export function OutreachWorkbench({
               <OutreachLeadCard
                 key={lead.id}
                 lead={lead}
+                sentRecords={sentRecords}
                 nowMs={nowMs}
                 userTimeZone={userTimeZone}
                 isEvaluating={evaluatingIds.has(lead.id)}
@@ -1226,6 +1568,8 @@ export function OutreachWorkbench({
                 onPatch={handlePatchLead}
                 onConvert={handleConvertLead}
                 onDelete={handleDeleteLead}
+                onCheckDuplicate={handleCheckDuplicate}
+                onRecordFoxmailLaunch={handleRecordFoxmailLaunch}
                 onNotice={(text) => setNotice({ variant: "default", text })}
               />
             ))}

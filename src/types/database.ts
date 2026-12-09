@@ -54,6 +54,9 @@ export type OutreachFitVerdict = "strong_fit" | "possible_fit" | "skip";
 /** Outreach pipeline status. */
 export type OutreachLeadStatus = "new" | "evaluated" | "sent" | "replied" | "converted" | "skipped";
 
+/** Outreach sent guard record source. */
+export type OutreachSentRecordSource = "imap_sent" | "foxmail_launch";
+
 export type Database = {
   public: {
     Tables: {
@@ -510,6 +513,45 @@ export type Database = {
           },
         ];
       };
+      outreach_sent_records: {
+        Row: {
+          id: string;
+          user_id: string;
+          fingerprint: string;
+          recipient_email: string;
+          recipient_domain: string;
+          subject: string | null;
+          sent_at: string;
+          source: OutreachSentRecordSource;
+          mailbox: string | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          user_id: string;
+          fingerprint: string;
+          recipient_email: string;
+          recipient_domain: string;
+          subject?: string | null;
+          sent_at: string;
+          source?: OutreachSentRecordSource;
+          mailbox?: string | null;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          user_id?: string;
+          fingerprint?: string;
+          recipient_email?: string;
+          recipient_domain?: string;
+          subject?: string | null;
+          sent_at?: string;
+          source?: OutreachSentRecordSource;
+          mailbox?: string | null;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
     };
     Views: { [_ in never]: never };
     Functions: {
@@ -552,3 +594,4 @@ export type ProjectInsert = Database["public"]["Tables"]["projects"]["Insert"];
 export type TaskInsert = Database["public"]["Tables"]["tasks"]["Insert"];
 export type OutreachProfileRow = Database["public"]["Tables"]["outreach_profiles"]["Row"];
 export type OutreachLeadRow = Database["public"]["Tables"]["outreach_leads"]["Row"];
+export type OutreachSentRecordRow = Database["public"]["Tables"]["outreach_sent_records"]["Row"];

@@ -16,6 +16,7 @@ const securityHeaders = [
 ];
 
 const nextConfig: NextConfig = {
+  serverExternalPackages: ["imapflow"],
   ...(process.env.NODE_ENV === "development"
     ? {
         experimental: {

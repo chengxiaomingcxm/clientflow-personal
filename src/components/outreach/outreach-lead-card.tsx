@@ -1,18 +1,20 @@
 "use client";
 
 import {
+  AlertTriangle,
   Check,
   Clock,
   Copy,
   ExternalLink,
   Mail,
   Send,
+  ShieldAlert,
   Sparkles,
   Trash2,
   UserPlus,
 } from "lucide-react";
 import Link from "next/link";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
 import { useLocale } from "@/components/i18n/locale-provider";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -20,11 +22,29 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  findLocalSentRecordMatches,
+  type DuplicateMatch,
+  type DuplicateMatchSource,
+  type OutreachSentRecord,
+} from "@/lib/outreach/duplicate-guard";
 import { buildFoxmailMailto } from "@/lib/outreach/mailto";
 import type { OutreachLead } from "@/lib/outreach/queries";
 import { getSendTimeRecommendation, type SendWindowStatus } from "@/lib/outreach/timezone";
 import { cn } from "@/lib/utils";
 import type { OutreachFitVerdict, OutreachLeadStatus } from "@/types/database";
+
+export type DuplicateCheckResult = {
+  ok: boolean;
+  hasDuplicates: boolean;
+  hasExactEmailMatch: boolean;
+  hasDomainMatch: boolean;
+  imapConfigured: boolean;
+  imapChecked: boolean;
+  imapError: string | null;
+  matches: DuplicateMatch[];
+  error?: string;
+};
 
 const STATUS_BADGE_STYLES: Record<OutreachLeadStatus, string> = {
   new: "border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300",
@@ -55,6 +75,7 @@ const SEND_WINDOW_BADGE_STYLES: Record<SendWindowStatus, string> = {
 
 export function OutreachLeadCard({
   lead,
+  sentRecords,
   nowMs,
   userTimeZone,
   isEvaluating,
@@ -62,9 +83,12 @@ export function OutreachLeadCard({
   onPatch,
   onConvert,
   onDelete,
+  onCheckDuplicate,
+  onRecordFoxmailLaunch,
   onNotice,
 }: {
   lead: OutreachLead;
+  sentRecords: OutreachSentRecord[];
   nowMs: number | null;
   userTimeZone: string | null;
   isEvaluating: boolean;
@@ -83,6 +107,16 @@ export function OutreachLeadCard({
   ) => Promise<void>;
   onConvert: (leadId: string) => Promise<void>;
   onDelete: (leadId: string) => Promise<void>;
+  onCheckDuplicate: (params: {
+    leadId: string;
+    recipientEmail: string;
+    normalizedDomain: string;
+  }) => Promise<DuplicateCheckResult>;
+  onRecordFoxmailLaunch: (params: {
+    recipientEmail: string;
+    normalizedDomain: string;
+    subject: string;
+  }) => Promise<void>;
   onNotice: (text: string) => void;
 }) {
   const { locale } = useLocale();
@@ -97,6 +131,8 @@ export function OutreachLeadCard({
   const [locationInput, setLocationInput] = useState(lead.location ?? "");
   const [isSavingDraft, setIsSavingDraft] = useState(false);
   const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
+  const [isCheckingDuplicate, setIsCheckingDuplicate] = useState(false);
+  const [duplicateCheckAlert, setDuplicateCheckAlert] = useState<DuplicateCheckResult | null>(null);
   const [copiedId, setCopiedId] = useState(false);
   const [copiedSchedule, setCopiedSchedule] = useState(false);
 
@@ -108,10 +144,22 @@ export function OutreachLeadCard({
     setEmailSubject(lead.emailSubject ?? "");
     setEmailBody(lead.emailBody ?? "");
     setLocationInput(lead.location ?? "");
+    setDuplicateCheckAlert(null);
     if (lead.status === "evaluated" && lead.fitVerdict === "strong_fit") {
       setExpanded(true);
     }
   }
+
+  const localDuplicateMatches = useMemo(
+    () =>
+      findLocalSentRecordMatches(sentRecords, {
+        recipientEmail: contactEmail,
+        normalizedDomain: lead.normalizedDomain,
+      }),
+    [sentRecords, contactEmail, lead.normalizedDomain],
+  );
+  const hasLocalExactMatch = localDuplicateMatches.some((m) => m.matchType === "exact_email");
+  const hasLocalImapSent = localDuplicateMatches.some((m) => m.source === "imap_synced");
 
   const sendTime =
     nowMs !== null && userTimeZone
@@ -182,7 +230,23 @@ export function OutreachLeadCard({
     }
   }
 
-  async function handleOpenFoxmail() {
+  const duplicateSourceLabels: Record<DuplicateMatchSource, string> = isZh
+    ? {
+        imap_live: "实时 IMAP 已发送",
+        imap_synced: "IMAP 历史已发送",
+        crm_lead: "站内已发送线索",
+        foxmail_launch: "曾唤起 Foxmail",
+      }
+    : {
+        imap_live: "Live IMAP Sent",
+        imap_synced: "Synced IMAP Sent",
+        crm_lead: "Sent CRM Lead",
+        foxmail_launch: "Foxmail Opened",
+      };
+
+  async function proceedOpenFoxmail() {
+    setDuplicateCheckAlert(null);
+
     const mailto = buildFoxmailMailto({
       to: contactEmail,
       subject: emailSubject,
@@ -203,6 +267,43 @@ export function OutreachLeadCard({
     }
 
     window.location.href = mailto.href;
+    void onRecordFoxmailLaunch({
+      recipientEmail: contactEmail,
+      normalizedDomain: lead.normalizedDomain,
+      subject: emailSubject,
+    });
+  }
+
+  async function handleOpenFoxmail() {
+    setIsCheckingDuplicate(true);
+    setDuplicateCheckAlert(null);
+
+    try {
+      const checkResult = await onCheckDuplicate({
+        leadId: lead.id,
+        recipientEmail: contactEmail,
+        normalizedDomain: lead.normalizedDomain,
+      });
+
+      if (!checkResult.ok) {
+        setDuplicateCheckAlert({
+          ...checkResult,
+          imapError:
+            checkResult.error ??
+            (isZh ? "发信前防重检查请求失败。" : "Duplicate check request failed."),
+        });
+        return;
+      }
+
+      if (checkResult.hasDuplicates || checkResult.imapError) {
+        setDuplicateCheckAlert(checkResult);
+        return;
+      }
+
+      await proceedOpenFoxmail();
+    } finally {
+      setIsCheckingDuplicate(false);
+    }
   }
 
   async function handleCopyEmail() {
@@ -260,6 +361,29 @@ export function OutreachLeadCard({
               <span className="rounded border bg-muted/40 px-1.5 py-0.5 text-[10px] text-muted-foreground uppercase">
                 {lead.source}
               </span>
+              {localDuplicateMatches.length > 0 ? (
+                <span
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium",
+                    hasLocalExactMatch
+                      ? "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-900 dark:bg-rose-950 dark:text-rose-200"
+                      : "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200",
+                  )}
+                >
+                  <ShieldAlert className="size-3" aria-hidden="true" />
+                  {hasLocalExactMatch
+                    ? hasLocalImapSent
+                      ? isZh
+                        ? "IMAP 已发过"
+                        : "Sent in IMAP"
+                      : isZh
+                        ? "曾唤起 Foxmail"
+                        : "Foxmail opened"
+                    : isZh
+                      ? "同域名已联系"
+                      : "Domain contacted"}
+                </span>
+              ) : null}
               {sendTime ? (
                 <span
                   className={cn(
@@ -512,17 +636,154 @@ export function OutreachLeadCard({
             />
           </div>
 
+          {duplicateCheckAlert ? (
+            <div
+              role="alert"
+              className={cn(
+                "space-y-2.5 rounded-lg border p-3 text-xs",
+                duplicateCheckAlert.hasExactEmailMatch
+                  ? "border-rose-300 bg-rose-50/80 text-rose-950 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-100"
+                  : "border-amber-300 bg-amber-50/80 text-amber-950 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-100",
+              )}
+            >
+              <div className="flex items-start gap-2 font-medium">
+                {duplicateCheckAlert.hasExactEmailMatch ? (
+                  <ShieldAlert
+                    className="mt-0.5 size-4 shrink-0 text-rose-600"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <AlertTriangle
+                    className="mt-0.5 size-4 shrink-0 text-amber-600"
+                    aria-hidden="true"
+                  />
+                )}
+                <div className="space-y-1">
+                  <p>
+                    {duplicateCheckAlert.hasExactEmailMatch
+                      ? isZh
+                        ? "防重拦截：检测到此前已向该精确收件邮箱发送/联系过！"
+                        : "Duplicate Blocked: This exact email address was already contacted!"
+                      : duplicateCheckAlert.hasDomainMatch
+                        ? isZh
+                          ? "防重预警：同公司主域名下已有已发送或唤起记录，请核对是否为不同联系人。"
+                          : "Duplicate Warning: This company domain already has outreach history."
+                        : isZh
+                          ? "实时 IMAP 核对提示：本次未能连上邮箱服务器核对，请确认未重复发送后再继续。"
+                          : "Live IMAP check could not complete — verify manually before opening Foxmail."}
+                  </p>
+                  {duplicateCheckAlert.imapError && duplicateCheckAlert.hasDuplicates ? (
+                    <p className="text-[11px] opacity-80">
+                      {isZh ? "附注：" : "Note: "}
+                      {duplicateCheckAlert.imapError}
+                    </p>
+                  ) : null}
+                  {duplicateCheckAlert.imapError && !duplicateCheckAlert.hasDuplicates ? (
+                    <p className="text-[11px] opacity-90">{duplicateCheckAlert.imapError}</p>
+                  ) : null}
+                </div>
+              </div>
+
+              {duplicateCheckAlert.matches.length > 0 ? (
+                <ul className="space-y-1.5 border-t border-current/15 pt-2">
+                  {duplicateCheckAlert.matches.slice(0, 6).map((match) => (
+                    <li
+                      key={`${match.id}-${match.matchType}-${match.source}`}
+                      className="flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded bg-background/70 px-2 py-1 text-[11px] text-foreground"
+                    >
+                      <span
+                        className={cn(
+                          "rounded px-1.5 py-0.5 font-medium",
+                          match.matchType === "exact_email"
+                            ? "bg-rose-100 text-rose-800 dark:bg-rose-900/60 dark:text-rose-200"
+                            : "bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-200",
+                        )}
+                      >
+                        {match.matchType === "exact_email"
+                          ? isZh
+                            ? "精确邮箱"
+                            : "Exact email"
+                          : isZh
+                            ? "同域名"
+                            : "Same domain"}
+                      </span>
+                      <span className="rounded border px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                        {duplicateSourceLabels[match.source]}
+                      </span>
+                      <span className="font-medium">{match.recipientEmail}</span>
+                      {match.subject ? (
+                        <span className="truncate text-muted-foreground">· {match.subject}</span>
+                      ) : null}
+                      <span className="ml-auto text-muted-foreground tabular-nums">
+                        {new Date(match.sentAt).toLocaleString(isZh ? "zh-CN" : "en-US", {
+                          month: "2-digit",
+                          day: "2-digit",
+                          hour: "2-digit",
+                          minute: "2-digit",
+                          hour12: false,
+                        })}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setDuplicateCheckAlert(null)}
+                >
+                  {isZh ? "取消发送" : "Cancel"}
+                </Button>
+
+                {lead.status !== "sent" &&
+                lead.status !== "converted" &&
+                duplicateCheckAlert.matches.some((m) => m.source !== "foxmail_launch") ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    disabled={isUpdatingStatus}
+                    onClick={() => {
+                      setDuplicateCheckAlert(null);
+                      void handleStatusAction("sent");
+                    }}
+                  >
+                    {isZh ? "直接标记已发送" : "Mark sent instead"}
+                  </Button>
+                ) : null}
+
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="destructive"
+                  onClick={() => void proceedOpenFoxmail()}
+                >
+                  {isZh ? "确认仍要打开 Foxmail" : "Open Foxmail anyway"}
+                </Button>
+              </div>
+            </div>
+          ) : null}
+
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             <div className="flex flex-wrap items-center gap-2">
               <Button
                 type="button"
                 size="sm"
                 onClick={() => void handleOpenFoxmail()}
-                disabled={!emailBody.trim() && !contactEmail.trim()}
+                disabled={isCheckingDuplicate || (!emailBody.trim() && !contactEmail.trim())}
                 className="gap-1.5"
               >
                 <Send className="size-3.5" aria-hidden="true" />
-                {isZh ? "在 Foxmail 中打开" : "Open in Foxmail"}
+                {isCheckingDuplicate
+                  ? isZh
+                    ? "检查已发送…"
+                    : "Checking sent…"
+                  : isZh
+                    ? "在 Foxmail 中打开"
+                    : "Open in Foxmail"}
               </Button>
 
               <Button
