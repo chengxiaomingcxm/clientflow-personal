@@ -74,6 +74,9 @@ export async function POST(request: Request) {
 
   const chosenEmail =
     lead.contactEmail || evaluation.suggestedContactEmail || discoveredEmails[0] || null;
+  const resolvedLocation =
+    lead.location ||
+    (evaluation.detectedLocation ? evaluation.detectedLocation.slice(0, 160) : null);
   const nextStatus =
     lead.status === "new" || lead.status === "evaluated"
       ? evaluation.fitVerdict === "skip"
@@ -84,6 +87,7 @@ export async function POST(request: Request) {
   const updated = await updateOutreachLead(current.user.id, lead.id, {
     discovered_emails: discoveredEmails,
     contact_email: chosenEmail,
+    location: resolvedLocation,
     website_summary: websiteSummary || null,
     fit_score: evaluation.fitScore,
     fit_verdict: evaluation.fitVerdict,

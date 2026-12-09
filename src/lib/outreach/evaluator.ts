@@ -34,6 +34,7 @@ const EVAL_JSON_SCHEMA = {
       "fitSummary",
       "painPoints",
       "suggestedContactEmail",
+      "detectedLocation",
       "emailSubject",
       "emailBody",
     ],
@@ -46,6 +47,7 @@ const EVAL_JSON_SCHEMA = {
         items: { type: "string" },
       },
       suggestedContactEmail: { type: "string" },
+      detectedLocation: { type: "string" },
       emailSubject: { type: "string" },
       emailBody: { type: "string" },
     },
@@ -67,6 +69,7 @@ const SYSTEM_PROMPT = [
   "- Keep the email under 140 words, friendly, peer-to-peer, and never spammy.",
   "- Include the sender's signature/portfolio if provided.",
   "- Match the requested emailLanguage ('en' -> English, 'zh' -> Simplified Chinese).",
+  "- If the agency's primary city/country can be identified from input or website text, put it in detectedLocation (e.g. 'London, UK'); otherwise return ''.",
 ].join("\n");
 
 function extractJsonObject(rawText: string): string {
@@ -231,6 +234,7 @@ export async function evaluateOutreachLead({
       websiteSummary,
       discoveredEmails,
       existingEmail,
+      location,
       teamSize,
       profile,
     }),

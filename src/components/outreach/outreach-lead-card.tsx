@@ -1,6 +1,16 @@
 "use client";
 
-import { Check, Copy, ExternalLink, Mail, Send, Sparkles, Trash2, UserPlus } from "lucide-react";
+import {
+  Check,
+  Clock,
+  Copy,
+  ExternalLink,
+  Mail,
+  Send,
+  Sparkles,
+  Trash2,
+  UserPlus,
+} from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 
@@ -12,6 +22,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { buildFoxmailMailto } from "@/lib/outreach/mailto";
 import type { OutreachLead } from "@/lib/outreach/queries";
+import { getSendTimeRecommendation, type SendWindowStatus } from "@/lib/outreach/timezone";
 import { cn } from "@/lib/utils";
 import type { OutreachFitVerdict, OutreachLeadStatus } from "@/types/database";
 
@@ -35,8 +46,17 @@ const VERDICT_STYLES: Record<OutreachFitVerdict, string> = {
   skip: "border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-900 dark:bg-rose-950 dark:text-rose-200",
 };
 
+const SEND_WINDOW_BADGE_STYLES: Record<SendWindowStatus, string> = {
+  optimal:
+    "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-200",
+  good: "border-sky-200 bg-sky-50 text-sky-800 dark:border-sky-900 dark:bg-sky-950 dark:text-sky-200",
+  wait: "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200",
+};
+
 export function OutreachLeadCard({
   lead,
+  nowMs,
+  userTimeZone,
   isEvaluating,
   onEvaluate,
   onPatch,
@@ -45,6 +65,8 @@ export function OutreachLeadCard({
   onNotice,
 }: {
   lead: OutreachLead;
+  nowMs: number | null;
+  userTimeZone: string | null;
   isEvaluating: boolean;
   onEvaluate: (leadId: string) => Promise<void>;
   onPatch: (
@@ -54,6 +76,7 @@ export function OutreachLeadCard({
       contactEmail?: string;
       emailSubject?: string;
       emailBody?: string;
+      location?: string;
       status?: OutreachLeadStatus;
       notes?: string;
     },
@@ -71,9 +94,11 @@ export function OutreachLeadCard({
   const [contactEmail, setContactEmail] = useState(lead.contactEmail ?? "");
   const [emailSubject, setEmailSubject] = useState(lead.emailSubject ?? "");
   const [emailBody, setEmailBody] = useState(lead.emailBody ?? "");
+  const [locationInput, setLocationInput] = useState(lead.location ?? "");
   const [isSavingDraft, setIsSavingDraft] = useState(false);
   const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
+  const [copiedSchedule, setCopiedSchedule] = useState(false);
 
   // 当服务端 AI 评估回写新内容时同步到本地编辑态
   const [syncedUpdatedAt, setSyncedUpdatedAt] = useState(lead.updatedAt);
@@ -82,10 +107,23 @@ export function OutreachLeadCard({
     setContactEmail(lead.contactEmail ?? "");
     setEmailSubject(lead.emailSubject ?? "");
     setEmailBody(lead.emailBody ?? "");
+    setLocationInput(lead.location ?? "");
     if (lead.status === "evaluated" && lead.fitVerdict === "strong_fit") {
       setExpanded(true);
     }
   }
+
+  const sendTime =
+    nowMs !== null && userTimeZone
+      ? getSendTimeRecommendation({
+          location: locationInput.trim() || lead.location,
+          normalizedDomain: lead.normalizedDomain,
+          websiteSummary: lead.websiteSummary,
+          now: new Date(nowMs),
+          userTimeZone,
+          locale,
+        })
+      : null;
 
   const statusLabels: Record<OutreachLeadStatus, string> = isZh
     ? {
@@ -124,9 +162,23 @@ export function OutreachLeadCard({
         contactEmail: contactEmail.trim(),
         emailSubject: emailSubject.trim(),
         emailBody: emailBody.trim(),
+        location: locationInput.trim(),
       });
     } finally {
       setIsSavingDraft(false);
+    }
+  }
+
+  async function handleCopyScheduleAt(scheduleAt: string) {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(scheduleAt);
+      setCopiedSchedule(true);
+      setTimeout(() => setCopiedSchedule(false), 1800);
+      onNotice(
+        isZh
+          ? `已复制建议定时发送时间：${scheduleAt}（可直接粘贴到 Foxmail 定时发送设置中）。`
+          : `Copied Foxmail schedule time: ${scheduleAt}`,
+      );
     }
   }
 
@@ -208,6 +260,28 @@ export function OutreachLeadCard({
               <span className="rounded border bg-muted/40 px-1.5 py-0.5 text-[10px] text-muted-foreground uppercase">
                 {lead.source}
               </span>
+              {sendTime ? (
+                <span
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium tabular-nums",
+                    SEND_WINDOW_BADGE_STYLES[sendTime.status],
+                  )}
+                  title={sendTime.headline}
+                >
+                  <Clock className="size-3" aria-hidden="true" />
+                  {sendTime.status === "optimal"
+                    ? isZh
+                      ? `对方 ${sendTime.recipientClockTime} · 建议立刻发送`
+                      : `${sendTime.recipientClockTime} local · Send now`
+                    : sendTime.status === "good"
+                      ? isZh
+                        ? `对方 ${sendTime.recipientClockTime} · 现在可发`
+                        : `${sendTime.recipientClockTime} local · Good to send`
+                      : isZh
+                        ? `对方 ${sendTime.recipientClockTime} · 建议 ${sendTime.recommendedWindowUser}`
+                        : `${sendTime.recipientClockTime} local · Best: ${sendTime.recommendedWindowUser}`}
+                </span>
+              ) : null}
             </div>
 
             <CardDescription className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
@@ -308,7 +382,83 @@ export function OutreachLeadCard({
             </div>
           ) : null}
 
-          <div className="grid gap-3 sm:grid-cols-2">
+          {sendTime ? (
+            <div className="space-y-2 rounded-lg border bg-muted/20 p-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 font-medium text-foreground">
+                  <Clock className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                  <span>
+                    {isZh ? sendTime.resolved.regionLabelZh : sendTime.resolved.regionLabelEn}
+                  </span>
+                  <span className="text-muted-foreground">·</span>
+                  <span className="tabular-nums">{sendTime.recipientTimeFormatted}</span>
+                  <span className="rounded border bg-background px-1.5 py-0.5 text-[10px] text-muted-foreground tabular-nums">
+                    {sendTime.recipientUtcOffsetLabel} · {sendTime.offsetDiffLabel}
+                  </span>
+                </div>
+
+                {sendTime.resolved.source !== "location" ? (
+                  <span className="text-[11px] text-muted-foreground">
+                    {isZh
+                      ? "由域名/官网推断，可在下方补充精确城市"
+                      : "Inferred from domain/site — set city below for precision"}
+                  </span>
+                ) : null}
+              </div>
+
+              <div className="space-y-0.5">
+                <p className="font-medium text-foreground">{sendTime.headline}</p>
+                <p className="text-muted-foreground">{sendTime.reason}</p>
+              </div>
+
+              <div className="grid gap-2 pt-1 sm:grid-cols-2">
+                <div className="rounded border bg-background/70 px-2.5 py-1.5">
+                  <span className="text-muted-foreground">
+                    {isZh ? "你的本地建议发信窗口：" : "Your local best window: "}
+                  </span>
+                  <span className="font-medium text-foreground tabular-nums">
+                    {sendTime.recommendedWindowUser}
+                  </span>
+                </div>
+                <div className="rounded border bg-background/70 px-2.5 py-1.5">
+                  <span className="text-muted-foreground">
+                    {isZh ? "对应对方当地时间：" : "Recipient local window: "}
+                  </span>
+                  <span className="font-medium text-foreground tabular-nums">
+                    {sendTime.recommendedWindowRecipient}
+                  </span>
+                </div>
+              </div>
+
+              {sendTime.status === "wait" ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-amber-200/70 bg-amber-50/60 px-2.5 py-1.5 text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+                  <span className="tabular-nums">{sendTime.foxmailScheduleTip}</span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void handleCopyScheduleAt(sendTime.foxmailScheduleAt)}
+                    className="h-7 gap-1 px-2 text-[11px]"
+                  >
+                    {copiedSchedule ? (
+                      <Check className="size-3 text-emerald-600" aria-hidden="true" />
+                    ) : (
+                      <Copy className="size-3" aria-hidden="true" />
+                    )}
+                    {isZh ? "复制定时时间" : "Copy schedule"}
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+          ) : nowMs !== null ? (
+            <div className="rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground">
+              {isZh
+                ? "暂未识别出该公司所在时区：可在下方「公司所在地」填写城市或国家（如 London、San Francisco、Berlin）并保存草稿，即可自动计算最佳发信时间。"
+                : "Timezone unknown yet: enter a city or country in Company location below (e.g., London, San Francisco, Berlin) and save to calculate send timing."}
+            </div>
+          ) : null}
+
+          <div className="grid gap-3 sm:grid-cols-3">
             <div className="space-y-1.5">
               <Label htmlFor={`email-${lead.id}`}>{isZh ? "收件人邮箱" : "Recipient email"}</Label>
               <Input
@@ -317,6 +467,19 @@ export function OutreachLeadCard({
                 placeholder="hello@agency.com"
                 value={contactEmail}
                 onChange={(e) => setContactEmail(e.target.value)}
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor={`location-${lead.id}`}>
+                {isZh ? "公司所在地（用于时区计算）" : "Company location (timezone)"}
+              </Label>
+              <Input
+                id={`location-${lead.id}`}
+                type="text"
+                placeholder="London / New York / Berlin"
+                value={locationInput}
+                onChange={(e) => setLocationInput(e.target.value)}
               />
             </div>
 

@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { extractLocationHintFromWebsiteText } from "@/lib/outreach/timezone";
 import type { OutreachFitVerdict } from "@/types/database";
 
 /**
@@ -14,6 +15,7 @@ export const outreachEvaluationSchema = z.object({
   fitSummary: z.string().trim().min(1).max(600),
   painPoints: z.array(z.string().trim().min(1).max(200)).max(5),
   suggestedContactEmail: z.string().trim().max(200),
+  detectedLocation: z.string().trim().max(160).default(""),
   emailSubject: z.string().trim().min(1).max(200),
   emailBody: z.string().trim().min(1).max(3000),
 });
@@ -36,6 +38,7 @@ export function evaluateLeadHeuristically({
   websiteSummary,
   discoveredEmails,
   existingEmail,
+  location,
   teamSize,
   profile,
 }: {
@@ -44,6 +47,7 @@ export function evaluateLeadHeuristically({
   websiteSummary: string;
   discoveredEmails: string[];
   existingEmail?: string | null;
+  location?: string | null;
   teamSize?: string | null;
   profile: OutreachProfileInput;
 }): OutreachEvaluationOutput {
@@ -143,6 +147,9 @@ export function evaluateLeadHeuristically({
         .filter((line, idx, arr) => !(line === "" && arr[idx - 1] === ""))
         .join("\n");
 
+  const detectedLocation =
+    location?.trim() || extractLocationHintFromWebsiteText(websiteSummary) || "";
+
   return {
     fitScore: score,
     fitVerdict,
@@ -151,6 +158,7 @@ export function evaluateLeadHeuristically({
       "Heuristic assessment based on agency website content (connect AI_API_KEY for deeper LLM analysis).",
     painPoints: painPoints.slice(0, 5),
     suggestedContactEmail: chosenEmail,
+    detectedLocation,
     emailSubject,
     emailBody,
   };

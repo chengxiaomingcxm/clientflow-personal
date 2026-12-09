@@ -16,6 +16,7 @@ import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 
 import { useLocale } from "@/components/i18n/locale-provider";
 import { OutreachLeadCard } from "@/components/outreach/outreach-lead-card";
+import { useClientClock } from "@/components/outreach/use-client-clock";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -25,11 +26,12 @@ import { Textarea } from "@/components/ui/textarea";
 import { buildClutchBookmarkletCode } from "@/lib/outreach/bookmarklet";
 import type { DiscoveryProvider, DiscoveryProviderStatus } from "@/lib/outreach/discovery";
 import type { OutreachLead, OutreachProfile } from "@/lib/outreach/queries";
+import { getSendTimeRecommendation } from "@/lib/outreach/timezone";
 import { cn } from "@/lib/utils";
 import type { OutreachLeadStatus } from "@/types/database";
 
 type AcquisitionTab = "discover" | "import" | "bookmarklet";
-type FilterStatus = "all" | "high_fit" | OutreachLeadStatus;
+type FilterStatus = "all" | "high_fit" | "send_now" | OutreachLeadStatus;
 
 const DISCOVERY_PRESETS = [
   {
@@ -98,6 +100,7 @@ export function OutreachWorkbench({
 }) {
   const { locale } = useLocale();
   const isZh = locale === "zh";
+  const { nowMs, userTimeZone } = useClientClock();
 
   const [leads, setLeads] = useState<OutreachLead[]>(initialLeads);
   const [profile, setProfile] = useState<OutreachProfile>(initialProfile);
@@ -173,11 +176,36 @@ export function OutreachWorkbench({
     return { total, strongFit, sent, converted };
   }, [leads]);
 
+  const sendNowIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (nowMs === null || !userTimeZone) return ids;
+    const now = new Date(nowMs);
+    for (const lead of leads) {
+      if (lead.status === "sent" || lead.status === "converted" || lead.status === "skipped") {
+        continue;
+      }
+      const rec = getSendTimeRecommendation({
+        location: lead.location,
+        normalizedDomain: lead.normalizedDomain,
+        websiteSummary: lead.websiteSummary,
+        now,
+        userTimeZone,
+        locale,
+      });
+      if (rec && (rec.status === "optimal" || rec.status === "good")) {
+        ids.add(lead.id);
+      }
+    }
+    return ids;
+  }, [leads, locale, nowMs, userTimeZone]);
+
   const filteredLeads = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return leads.filter((lead) => {
       if (statusFilter === "high_fit") {
         if (lead.fitVerdict !== "strong_fit" || lead.status === "skipped") return false;
+      } else if (statusFilter === "send_now") {
+        if (!sendNowIds.has(lead.id)) return false;
       } else if (statusFilter !== "all" && lead.status !== statusFilter) {
         return false;
       }
@@ -190,7 +218,7 @@ export function OutreachWorkbench({
         (lead.location ?? "").toLowerCase().includes(q)
       );
     });
-  }, [leads, searchQuery, statusFilter]);
+  }, [leads, searchQuery, sendNowIds, statusFilter]);
 
   const pendingEvaluateLeads = useMemo(
     () => leads.filter((l) => l.status === "new" || l.fitScore === null),
@@ -430,6 +458,7 @@ export function OutreachWorkbench({
       contactEmail?: string;
       emailSubject?: string;
       emailBody?: string;
+      location?: string;
       status?: OutreachLeadStatus;
       notes?: string;
     },
@@ -1092,6 +1121,11 @@ export function OutreachWorkbench({
               [
                 { id: "all", zh: "全部", en: "All" },
                 { id: "high_fit", zh: "高匹配推荐", en: "Strong fit" },
+                {
+                  id: "send_now",
+                  zh: nowMs !== null ? `适合现在发送 (${sendNowIds.size})` : "适合现在发送",
+                  en: nowMs !== null ? `Best to send now (${sendNowIds.size})` : "Best to send now",
+                },
                 { id: "new", zh: "待评估", en: "New" },
                 { id: "evaluated", zh: "已评估", en: "Evaluated" },
                 { id: "sent", zh: "已发送", en: "Sent" },
@@ -1145,6 +1179,8 @@ export function OutreachWorkbench({
               <OutreachLeadCard
                 key={lead.id}
                 lead={lead}
+                nowMs={nowMs}
+                userTimeZone={userTimeZone}
                 isEvaluating={evaluatingIds.has(lead.id)}
                 onEvaluate={evaluateSingleLead}
                 onPatch={handlePatchLead}

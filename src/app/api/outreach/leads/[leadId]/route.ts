@@ -20,6 +20,7 @@ const patchLeadSchema = z.object({
     .optional(),
   emailSubject: z.string().trim().max(200).optional(),
   emailBody: z.string().trim().max(3000).optional(),
+  location: z.string().trim().max(160).optional(),
   status: z.enum(["new", "evaluated", "sent", "replied", "converted", "skipped"]).optional(),
   notes: z.string().trim().max(2000).optional(),
   followUpAt: z
@@ -73,6 +74,9 @@ export async function PATCH(request: Request, context: { params: Promise<{ leadI
   }
   if (parsed.data.emailBody !== undefined) {
     patch.email_body = parsed.data.emailBody || null;
+  }
+  if (parsed.data.location !== undefined) {
+    patch.location = parsed.data.location || null;
   }
   if (parsed.data.notes !== undefined) {
     patch.notes = parsed.data.notes || null;

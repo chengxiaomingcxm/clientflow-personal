@@ -179,7 +179,8 @@ describe("outreach heuristic evaluator", () => {
     const result = evaluateLeadHeuristically({
       companyName: "Lumen Brand Studio",
       websiteUrl: "https://lumenbrand.studio",
-      websiteSummary: "Boutique brand identity, UI/UX design, and Webflow studio for startups.",
+      websiteSummary:
+        "Boutique brand identity, UI/UX design, and Webflow studio based in Amsterdam for startups.",
       discoveredEmails: ["hello@lumenbrand.studio"],
       teamSize: "10-49",
       profile: {
@@ -197,6 +198,7 @@ describe("outreach heuristic evaluator", () => {
     expect(result.fitScore).toBeGreaterThanOrEqual(75);
     expect(result.fitVerdict).toBe("strong_fit");
     expect(result.suggestedContactEmail).toBe("hello@lumenbrand.studio");
+    expect(result.detectedLocation).toBe("Amsterdam");
     expect(result.emailBody).toContain("https://chengxiaoming.dev");
   });
 });
