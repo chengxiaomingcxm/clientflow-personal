@@ -12,7 +12,7 @@ import {
   Sparkles,
   UserCheck,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 
 import { useLocale } from "@/components/i18n/locale-provider";
 import { OutreachLeadCard } from "@/components/outreach/outreach-lead-card";
@@ -134,7 +134,6 @@ export function OutreachWorkbench({
   const appOrigin = useSyncExternalStore(subscribeNoop, readWindowOrigin, () => DEFAULT_ORIGIN);
   const pendingBatchParam = useSyncExternalStore(subscribeHash, readBatchHash, () => null);
   const [bookmarkletCopied, setBookmarkletCopied] = useState(false);
-  const bookmarkletLinkRef = useRef<HTMLAnchorElement | null>(null);
 
   // 筛选与批量评估状态
   const [statusFilter, setStatusFilter] = useState<FilterStatus>("all");
@@ -152,12 +151,15 @@ export function OutreachWorkbench({
 
   const bookmarkletCode = useMemo(() => buildClutchBookmarkletCode(appOrigin), [appOrigin]);
 
-  // 绕过 React 19 对 `href="javascript:..."` 的安全拦截警告，直接将书签脚本挂载到拖拽锚点
-  useEffect(() => {
-    if (bookmarkletLinkRef.current) {
-      bookmarkletLinkRef.current.setAttribute("href", bookmarkletCode);
-    }
-  }, [bookmarkletCode]);
+  // 绕过 React 19 对 `href="javascript:..."` 的安全拦截警告，在锚点挂载或 origin 变化时直接写入书签脚本
+  const setBookmarkletLinkNode = useCallback(
+    (node: HTMLAnchorElement | null) => {
+      if (node) {
+        node.setAttribute("href", bookmarkletCode);
+      }
+    },
+    [bookmarkletCode],
+  );
 
   const metrics = useMemo(() => {
     const total = leads.length;
@@ -966,7 +968,7 @@ export function OutreachWorkbench({
 
               <div className="flex flex-wrap items-center gap-3">
                 <a
-                  ref={bookmarkletLinkRef}
+                  ref={setBookmarkletLinkNode}
                   href="#bookmarklet"
                   onClick={(e) => e.preventDefault()}
                   className="inline-flex cursor-grab items-center gap-1.5 rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground shadow-xs"
