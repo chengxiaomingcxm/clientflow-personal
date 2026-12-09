@@ -149,6 +149,81 @@ describe("outreach Clutch bookmarklet & Foxmail mailto builder", () => {
     const code = buildClutchBookmarkletCode("https://clientflow.chengxiaoming.dev/");
     expect(code.startsWith("javascript:")).toBe(true);
     expect(code).toContain("https://clientflow.chengxiaoming.dev");
+    expect(code).toContain(".provider__highlights-item.location");
+    expect(code).toContain('[data-content*="location" i]');
+    expect(code).toContain("li.provider");
+
+    // 校验压缩后的书签脚本语法合法，并在模拟 Clutch DOM 下验证多种结构都能提取到地区与人数
+    const scriptBody = code.slice("javascript:".length);
+    document.body.innerHTML = `
+      <ul>
+        <li class="provider">
+          <h3 class="provider__title"><a href="/profile/studio-one">Studio One</a></h3>
+          <a href="https://r.clutch.co/redirect?u=https%3A%2F%2Fstudio-one.co.uk">Visit Website</a>
+          <div class="provider__highlights-item location"><span class="locality">London, United Kingdom + 1 location</span></div>
+          <div class="provider__highlights-item employees"><span class="employees-count">10 - 49</span></div>
+        </li>
+        <li class="provider-row">
+          <h3><a href="/profile/studio-two">Studio Two</a></h3>
+          <a href="https://r.clutch.co/redirect?u=https%3A%2F%2Fstudio-two.com">Visit Website</a>
+          <div data-content="<i>Location</i>">Location: New York, NY</div>
+          <div data-content="<i>Employees</i>">2 - 9</div>
+        </li>
+        <div data-provider-id="3">
+          <h3 class="company_info"><a href="/profile/studio-three">Studio Three</a></h3>
+          <a class="website-link__item" href="https://studio-three.io">Visit</a>
+          <meta itemprop="addressLocality" content="Austin" />
+          <meta itemprop="addressRegion" content="TX" />
+        </div>
+        <li class="provider-list-item">
+          <h2><a href="/profile/studio-four">Studio Four</a></h2>
+          <a target="_blank" rel="nofollow" href="https://studio-four.de">Website</a>
+          <div class="provider__highlights-item">$25,000+</div>
+          <div class="provider__highlights-item">$100 - $149 / hr</div>
+          <div class="provider__highlights-item">50 - 249</div>
+          <div class="provider__highlights-item">Berlin, Germany</div>
+        </li>
+      </ul>
+    `;
+
+    let openedUrl = "";
+    const fakeWindow = {
+      open: (dest: string) => {
+        openedUrl = dest;
+        return {};
+      },
+    };
+    const fakeLocation = new URL("https://clutch.co/agencies/digital-design");
+
+    const runner = new Function("window", "document", "location", scriptBody);
+    runner(fakeWindow, document, fakeLocation);
+
+    expect(openedUrl).toContain("https://clientflow.chengxiaoming.dev/outreach#batch=");
+    const hashPart = openedUrl.slice(openedUrl.indexOf("#batch="));
+    const captured = decodeBookmarkletBatch(hashPart);
+    expect(captured).toHaveLength(4);
+    expect(captured[0]).toMatchObject({
+      companyName: "Studio One",
+      normalizedDomain: "studio-one.co.uk",
+      location: "London, United Kingdom",
+      teamSize: "10 - 49",
+    });
+    expect(captured[1]).toMatchObject({
+      companyName: "Studio Two",
+      normalizedDomain: "studio-two.com",
+      location: "New York, NY",
+      teamSize: "2 - 9",
+    });
+    expect(captured[2]).toMatchObject({
+      companyName: "Studio Three",
+      normalizedDomain: "studio-three.io",
+      location: "Austin, TX",
+    });
+    expect(captured[3]).toMatchObject({
+      companyName: "Studio Four",
+      normalizedDomain: "studio-four.de",
+      location: "Berlin, Germany",
+    });
   });
 
   it("builds CRLF-encoded mailto links for Foxmail and flags oversized bodies", () => {

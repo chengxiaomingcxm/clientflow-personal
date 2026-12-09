@@ -137,6 +137,8 @@ export async function POST(request: Request) {
     ok: true,
     inserted: result.inserted,
     insertedCount: result.inserted.length,
+    enriched: result.enriched,
+    enrichedCount: result.enriched.length,
     skippedDuplicates: result.skippedDuplicates,
   });
 }

@@ -87,6 +87,17 @@ function clearBatchHash(): void {
   window.dispatchEvent(new Event("hashchange"));
 }
 
+function mergeImportedLeads(
+  prev: OutreachLead[],
+  inserted?: OutreachLead[],
+  enriched?: OutreachLead[],
+): OutreachLead[] {
+  const enrichedById = new Map((enriched ?? []).map((item) => [item.id, item]));
+  const updatedPrev =
+    enrichedById.size > 0 ? prev.map((item) => enrichedById.get(item.id) ?? item) : prev;
+  return inserted && inserted.length > 0 ? [...inserted, ...updatedPrev] : updatedPrev;
+}
+
 export function OutreachWorkbench({
   initialProfile,
   initialLeads,
@@ -287,6 +298,8 @@ export function OutreachWorkbench({
         discoveredCount?: number;
         inserted?: OutreachLead[];
         insertedCount?: number;
+        enriched?: OutreachLead[];
+        enrichedCount?: number;
         skippedDuplicates?: number;
         error?: string;
       };
@@ -299,15 +312,25 @@ export function OutreachWorkbench({
         return;
       }
 
-      if (data.inserted && data.inserted.length > 0) {
-        setLeads((prev) => [...data.inserted!, ...prev]);
+      if (
+        (data.inserted && data.inserted.length > 0) ||
+        (data.enriched && data.enriched.length > 0)
+      ) {
+        setLeads((prev) => mergeImportedLeads(prev, data.inserted, data.enriched));
       }
+
+      const enrichedSuffixZh =
+        data.enrichedCount && data.enrichedCount > 0
+          ? `，补全已存在线索地区/信息 ${data.enrichedCount} 条`
+          : "";
+      const enrichedSuffixEn =
+        data.enrichedCount && data.enrichedCount > 0 ? `, enriched ${data.enrichedCount}` : "";
 
       setNotice({
         variant: "default",
         text: isZh
-          ? `自动发现 ${data.discoveredCount ?? 0} 家机构：新增入库 ${data.insertedCount ?? 0} 家，自动跳过重复域名 ${data.skippedDuplicates ?? 0} 家。`
-          : `Found ${data.discoveredCount ?? 0} agencies: added ${data.insertedCount ?? 0} new leads (${data.skippedDuplicates ?? 0} duplicates skipped).`,
+          ? `自动发现 ${data.discoveredCount ?? 0} 家机构：新增入库 ${data.insertedCount ?? 0} 家${enrichedSuffixZh}，跳过重复域名 ${data.skippedDuplicates ?? 0} 家。`
+          : `Found ${data.discoveredCount ?? 0} agencies: added ${data.insertedCount ?? 0} new leads${enrichedSuffixEn} (${data.skippedDuplicates ?? 0} duplicates skipped).`,
       });
     } catch {
       setNotice({
@@ -338,6 +361,8 @@ export function OutreachWorkbench({
         ok?: boolean;
         inserted?: OutreachLead[];
         insertedCount?: number;
+        enriched?: OutreachLead[];
+        enrichedCount?: number;
         skippedDuplicates?: number;
         error?: string;
       };
@@ -350,15 +375,25 @@ export function OutreachWorkbench({
         return false;
       }
 
-      if (data.inserted && data.inserted.length > 0) {
-        setLeads((prev) => [...data.inserted!, ...prev]);
+      if (
+        (data.inserted && data.inserted.length > 0) ||
+        (data.enriched && data.enriched.length > 0)
+      ) {
+        setLeads((prev) => mergeImportedLeads(prev, data.inserted, data.enriched));
       }
+
+      const enrichedSuffixZh =
+        data.enrichedCount && data.enrichedCount > 0
+          ? `，补全已存在线索地区/信息 ${data.enrichedCount} 条`
+          : "";
+      const enrichedSuffixEn =
+        data.enrichedCount && data.enrichedCount > 0 ? `, enriched ${data.enrichedCount}` : "";
 
       setNotice({
         variant: "default",
         text: isZh
-          ? `导入完成：新增 ${data.insertedCount ?? 0} 条线索，跳过重复 ${data.skippedDuplicates ?? 0} 条。`
-          : `Imported ${data.insertedCount ?? 0} new leads (${data.skippedDuplicates ?? 0} duplicates skipped).`,
+          ? `导入完成：新增 ${data.insertedCount ?? 0} 条线索${enrichedSuffixZh}，跳过重复 ${data.skippedDuplicates ?? 0} 条。`
+          : `Imported ${data.insertedCount ?? 0} new leads${enrichedSuffixEn} (${data.skippedDuplicates ?? 0} duplicates skipped).`,
       });
       return true;
     } catch {
@@ -993,6 +1028,11 @@ export function OutreachWorkbench({
                       : "Click the bookmark: it extracts all agency links on that page and opens ClientFlow to import them."}
                   </li>
                 </ol>
+                <p className="mt-2 text-xs text-muted-foreground">
+                  {isZh
+                    ? "提示：采集前建议先关闭当前页的浏览器自动翻译以保留英文原名；重复采集同一列表页会自动为已入库机构补全缺失地区，不会产生重复记录。本次更新书签后，请重新拖入书签栏替换旧书签。"
+                    : "Tip: disable browser auto-translation before capturing to keep original agency names; re-capturing an existing page enriches missing locations without creating duplicates. Drag the updated bookmark again to refresh it."}
+                </p>
               </div>
 
               <div className="flex flex-wrap items-center gap-3">

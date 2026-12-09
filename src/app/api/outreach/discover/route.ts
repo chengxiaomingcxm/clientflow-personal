@@ -53,6 +53,8 @@ export async function POST(request: Request) {
       discoveredCount: 0,
       inserted: [],
       insertedCount: 0,
+      enriched: [],
+      enrichedCount: 0,
       skippedDuplicates: 0,
     });
   }
@@ -67,6 +69,8 @@ export async function POST(request: Request) {
     discoveredCount: discovery.leads.length,
     inserted: saved.inserted,
     insertedCount: saved.inserted.length,
+    enriched: saved.enriched,
+    enrichedCount: saved.enriched.length,
     skippedDuplicates: saved.skippedDuplicates,
   });
 }

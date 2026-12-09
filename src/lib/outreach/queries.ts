@@ -242,10 +242,11 @@ export async function insertOutreachLeads(
   userId: string,
   leads: ParsedLeadInput[],
 ): Promise<
-  { ok: true; inserted: OutreachLead[]; skippedDuplicates: number } | { ok: false; message: string }
+  | { ok: true; inserted: OutreachLead[]; enriched: OutreachLead[]; skippedDuplicates: number }
+  | { ok: false; message: string }
 > {
   if (leads.length === 0) {
-    return { ok: true, inserted: [], skippedDuplicates: 0 };
+    return { ok: true, inserted: [], enriched: [], skippedDuplicates: 0 };
   }
 
   try {
@@ -275,10 +276,80 @@ export async function insertOutreachLeads(
     }
 
     const inserted = (data ?? []).map(mapLeadRow);
+    const insertedDomains = new Set(inserted.map((item) => item.normalizedDomain));
+
+    // 对已存在域名的重复记录，若库中对应字段为空且新导入携带有效值，则仅补全缺失字段，绝不覆盖已有值
+    const enrichCandidates = leads.filter(
+      (lead) =>
+        !insertedDomains.has(lead.normalizedDomain) &&
+        Boolean(lead.location?.trim() || lead.teamSize?.trim() || lead.contactEmail?.trim()),
+    );
+
+    const enriched: OutreachLead[] = [];
+    if (enrichCandidates.length > 0) {
+      const candidateDomains = enrichCandidates.map((item) => item.normalizedDomain);
+      const { data: existingRows } = await supabase
+        .from("outreach_leads")
+        .select("id, normalized_domain, location, team_size, contact_email")
+        .eq("user_id", userId)
+        .in("normalized_domain", candidateDomains)
+        .returns<
+          Array<{
+            id: string;
+            normalized_domain: string;
+            location: string | null;
+            team_size: string | null;
+            contact_email: string | null;
+          }>
+        >();
+
+      const existingByDomain = new Map(
+        (existingRows ?? []).map((row) => [row.normalized_domain, row]),
+      );
+
+      const updateTasks = enrichCandidates.flatMap((candidate) => {
+        const existing = existingByDomain.get(candidate.normalizedDomain);
+        if (!existing) return [];
+
+        const patch: Database["public"]["Tables"]["outreach_leads"]["Update"] = {};
+        if (!existing.location?.trim() && candidate.location?.trim()) {
+          patch.location = candidate.location.trim().slice(0, 160);
+        }
+        if (!existing.team_size?.trim() && candidate.teamSize?.trim()) {
+          patch.team_size = candidate.teamSize.trim().slice(0, 80);
+        }
+        if (!existing.contact_email?.trim() && candidate.contactEmail?.trim()) {
+          patch.contact_email = candidate.contactEmail.trim().slice(0, 200);
+        }
+
+        if (Object.keys(patch).length === 0) return [];
+
+        return [
+          supabase
+            .from("outreach_leads")
+            .update(patch)
+            .eq("user_id", userId)
+            .eq("id", existing.id)
+            .select(LEAD_COLUMNS)
+            .maybeSingle<OutreachLeadDbRow>(),
+        ];
+      });
+
+      if (updateTasks.length > 0) {
+        const updateResults = await Promise.all(updateTasks);
+        for (const res of updateResults) {
+          if (!res.error && res.data) {
+            enriched.push(mapLeadRow(res.data));
+          }
+        }
+      }
+    }
+
     return {
       ok: true,
       inserted,
-      skippedDuplicates: Math.max(0, leads.length - inserted.length),
+      enriched,
+      skippedDuplicates: Math.max(0, leads.length - inserted.length - enriched.length),
     };
   } catch {
     return { ok: false, message: "Failed to save leads to database." };

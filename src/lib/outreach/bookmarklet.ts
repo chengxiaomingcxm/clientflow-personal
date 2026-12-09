@@ -133,21 +133,77 @@ export function buildClutchBookmarkletCode(origin: string): string {
       items.push({n:(name||h).trim().slice(0,180), w:parsed.origin + (parsed.pathname === '/' ? '' : parsed.pathname), l:loc||undefined, s:size||undefined, e:email||undefined, u:location.href});
     }catch(e){}
   }
+  function cleanLoc(raw){
+    var s = (raw || '').replace(/\\s+/g, ' ').trim();
+    s = s.replace(/^(location|位置|headquarters)\\s*[:：]?\\s*/i, '').trim();
+    s = s.replace(/\\s*\\+\\s*\\d+\\s*(locations?|offices?)\\s*$/i, '').trim();
+    if(!s || s.length < 2 || s.length > 100) return '';
+    if(/^[$€£¥]/.test(s) || /\\/\\s*hr\\b/i.test(s) || /^undisclosed$/i.test(s)) return '';
+    if(/^\\d[\\d,\\s\\-–+]*(\\s*employees?)?$/i.test(s)) return '';
+    if(/^\\d+(\\.\\d+)?\\s*(\\(\\d+\\s*reviews?\\))?$/i.test(s)) return '';
+    return s;
+  }
+  function extractMetaVal(card, prop){
+    var el = card.querySelector('meta[itemprop="' + prop + '"], [itemprop="' + prop + '"]');
+    if(!el) return '';
+    return cleanLoc(el.getAttribute('content') || el.textContent || '');
+  }
+  function extractLoc(card){
+    if(!card) return '';
+    var city = extractMetaVal(card, 'addressLocality');
+    if(city){
+      var region = extractMetaVal(card, 'addressRegion');
+      var country = extractMetaVal(card, 'addressCountry');
+      var parts = [city];
+      if(region && region.toLowerCase() !== city.toLowerCase()) parts.push(region);
+      else if(country && country.toLowerCase() !== city.toLowerCase()) parts.push(country);
+      var combined = cleanLoc(parts.join(', '));
+      if(combined) return combined;
+    }
+    var locSel = '.provider__highlights-item.location .locality, .provider__highlights-item.location, .locality, .provider__highlights-item--location, [data-content*="location" i], [aria-label*="location" i], [title*="location" i], .location';
+    var locEl = null;
+    try{
+      locEl = card.querySelector(locSel);
+    }catch(e){
+      locEl = card.querySelector('.provider__highlights-item.location .locality, .provider__highlights-item.location, .locality, .provider__highlights-item--location, [data-content*="Location"], [data-content*="location"], .location');
+    }
+    if(locEl){
+      var directLoc = cleanLoc(locEl.textContent);
+      if(directLoc) return directLoc;
+    }
+    var hl = card.querySelectorAll('.provider__highlights-item, .module-list .list-item');
+    for(var j=0;j<hl.length;j++){
+      var item = hl[j];
+      var cls = (item.className || '') + ' ' + (item.getAttribute('data-content') || '') + ' ' + (item.getAttribute('aria-label') || '') + ' ' + (item.getAttribute('title') || '');
+      if(/(min-project|hourly|rate|employees|reviews?|rating|project)/i.test(cls)) continue;
+      var candidate = cleanLoc(item.textContent);
+      if(candidate) return candidate;
+    }
+    return '';
+  }
+  function extractSize(card){
+    if(!card) return '';
+    var sizeEl = null;
+    try{
+      sizeEl = card.querySelector('.employees-count, .provider__highlights-item--employees, .provider__highlights-item.employees, [data-content*="employees" i]');
+    }catch(e){
+      sizeEl = card.querySelector('.employees-count, .provider__highlights-item--employees, .provider__highlights-item.employees, [data-content*="employees"], [data-content*="Employees"]');
+    }
+    return sizeEl ? (sizeEl.textContent || '').replace(/\\s+/g, ' ').trim() : '';
+  }
   if(host.indexOf('clutch.co') !== -1){
-    var cards = document.querySelectorAll('li.provider-row, [data-provider-id], .provider-list-item, .directory-list li');
+    var cards = document.querySelectorAll('li.provider, li.provider-row, [data-provider-id], .provider-list-item, .directory-list li');
     cards.forEach(function(card){
       var ext = card.querySelector('a[href*="r.clutch.co/redirect"], a.website-link__item, a[data-link_text="Visit Website"], a[target="_blank"][rel*="nofollow"]');
       if(!ext) return;
       var titleEl = card.querySelector('h3 a, .company_info a, .provider__title a, h2 a');
-      var locEl = card.querySelector('.locality, [data-content*="location"], .provider__highlights-item--location');
-      var sizeEl = card.querySelector('.employees-count, [data-content*="employees"], .provider__highlights-item--employees');
-      pushItem(titleEl ? titleEl.textContent : '', ext.getAttribute('href'), locEl ? locEl.textContent.trim() : '', sizeEl ? sizeEl.textContent.trim() : '');
+      pushItem(titleEl ? titleEl.textContent : '', ext.getAttribute('href'), extractLoc(card), extractSize(card));
     });
     if(items.length === 0){
       document.querySelectorAll('a[href*="r.clutch.co/redirect"]').forEach(function(a){
         var row = a.closest('li, article, div');
         var title = row && row.querySelector('h2, h3, .company_info') ? row.querySelector('h2, h3, .company_info').textContent : '';
-        pushItem(title, a.getAttribute('href'));
+        pushItem(title, a.getAttribute('href'), extractLoc(row), extractSize(row));
       });
     }
   } else {
