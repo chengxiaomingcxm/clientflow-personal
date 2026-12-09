@@ -14,7 +14,7 @@ import {
   UserPlus,
 } from "lucide-react";
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 
 import { useLocale } from "@/components/i18n/locale-provider";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -129,11 +129,18 @@ export function OutreachLeadCard({
   const [emailSubject, setEmailSubject] = useState(lead.emailSubject ?? "");
   const [emailBody, setEmailBody] = useState(lead.emailBody ?? "");
   const [locationInput, setLocationInput] = useState(lead.location ?? "");
+  const emailInputRef = useRef<HTMLInputElement | null>(null);
   const [isSavingDraft, setIsSavingDraft] = useState(false);
   const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
   const [isCheckingDuplicate, setIsCheckingDuplicate] = useState(false);
   const [duplicateCheckAlert, setDuplicateCheckAlert] = useState<DuplicateCheckResult | null>(null);
+  const [missingEmailAlert, setMissingEmailAlert] = useState(false);
+  const [foxmailLaunchNotice, setFoxmailLaunchNotice] = useState<{
+    status: "copied" | "clipboard_failed";
+    hasRecipient: boolean;
+  } | null>(null);
   const [copiedId, setCopiedId] = useState(false);
+  const [copiedBodyOnly, setCopiedBodyOnly] = useState(false);
   const [copiedSchedule, setCopiedSchedule] = useState(false);
 
   // 当服务端 AI 评估回写新内容时同步到本地编辑态
@@ -145,6 +152,8 @@ export function OutreachLeadCard({
     setEmailBody(lead.emailBody ?? "");
     setLocationInput(lead.location ?? "");
     setDuplicateCheckAlert(null);
+    setMissingEmailAlert(false);
+    setFoxmailLaunchNotice(null);
     if (lead.status === "evaluated" && lead.fitVerdict === "strong_fit") {
       setExpanded(true);
     }
@@ -246,6 +255,7 @@ export function OutreachLeadCard({
 
   async function proceedOpenFoxmail() {
     setDuplicateCheckAlert(null);
+    setMissingEmailAlert(false);
 
     // Foxmail 7.2 的富文本写信模式会把 mailto:?body= 中的换行折叠为空格，因此只传收件人与主题，完整分段正文通过剪贴板粘贴
     const mailto = buildFoxmailMailto({
@@ -255,16 +265,33 @@ export function OutreachLeadCard({
       omitBody: true,
     });
 
-    if (mailto.fullBodyForClipboard && navigator.clipboard?.writeText) {
-      try {
-        await navigator.clipboard.writeText(mailto.fullBodyForClipboard);
+    const hasRecipient = Boolean(contactEmail.trim());
+    if (mailto.fullBodyForClipboard) {
+      let copied = false;
+      if (navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(mailto.fullBodyForClipboard);
+          copied = true;
+        } catch {
+          copied = false;
+        }
+      }
+
+      setFoxmailLaunchNotice({
+        status: copied ? "copied" : "clipboard_failed",
+        hasRecipient,
+      });
+
+      if (copied) {
         onNotice(
           isZh
-            ? "已打开 Foxmail 写信窗口（已填好收件人与主题），完整分段正文已复制到剪贴板——在 Foxmail 正文顶部直接按一下 Ctrl+V 粘贴即可（不会覆盖底部签名）。"
-            : "Opened Foxmail compose window (with recipient & subject) and copied the formatted body to your clipboard — press Ctrl+V at the top of the body (your signature stays intact).",
+            ? hasRecipient
+              ? "已打开 Foxmail 写信窗口（已填好收件人与主题），完整分段正文已复制到剪贴板——在 Foxmail 正文顶部直接按一下 Ctrl+V 粘贴即可（不会覆盖底部签名）。"
+              : "已打开 Foxmail 写信窗口（收件人留空，主题已预填），完整分段正文已复制到剪贴板——在 Foxmail 正文顶部按 Ctrl+V 粘贴并补填收件人即可。"
+            : hasRecipient
+              ? "Opened Foxmail compose window (with recipient & subject) and copied the formatted body to your clipboard — press Ctrl+V at the top of the body (your signature stays intact)."
+              : "Opened Foxmail compose window (no recipient set, subject filled) and copied the formatted body — press Ctrl+V and enter the recipient email.",
         );
-      } catch {
-        // 忽略剪贴板权限拒绝
       }
     }
 
@@ -276,7 +303,32 @@ export function OutreachLeadCard({
     });
   }
 
-  async function handleOpenFoxmail() {
+  async function handleCopyBodyOnly() {
+    const cleanBody = emailBody.trim();
+    if (!cleanBody || !navigator.clipboard?.writeText) return;
+    try {
+      await navigator.clipboard.writeText(cleanBody);
+      setCopiedBodyOnly(true);
+      setFoxmailLaunchNotice({
+        status: "copied",
+        hasRecipient: Boolean(contactEmail.trim()),
+      });
+      setTimeout(() => setCopiedBodyOnly(false), 1800);
+    } catch {
+      // 忽略剪贴板权限拒绝
+    }
+  }
+
+  async function handleOpenFoxmail(options?: { allowEmptyEmail?: boolean }) {
+    setFoxmailLaunchNotice(null);
+
+    if (!contactEmail.trim() && !options?.allowEmptyEmail) {
+      setMissingEmailAlert(true);
+      emailInputRef.current?.focus();
+      return;
+    }
+
+    setMissingEmailAlert(false);
     setIsCheckingDuplicate(true);
     setDuplicateCheckAlert(null);
 
@@ -586,13 +638,33 @@ export function OutreachLeadCard({
 
           <div className="grid gap-3 sm:grid-cols-3">
             <div className="space-y-1.5">
-              <Label htmlFor={`email-${lead.id}`}>{isZh ? "收件人邮箱" : "Recipient email"}</Label>
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor={`email-${lead.id}`}>
+                  {isZh ? "收件人邮箱" : "Recipient email"}
+                </Label>
+                {!contactEmail.trim() ? (
+                  <span className="text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                    {isZh ? "未抓到邮箱" : "No email yet"}
+                  </span>
+                ) : null}
+              </div>
               <Input
+                ref={emailInputRef}
                 id={`email-${lead.id}`}
                 type="email"
-                placeholder="hello@agency.com"
+                placeholder={isZh ? "未抓到邮箱，请手动填写" : "No email detected — enter manually"}
                 value={contactEmail}
-                onChange={(e) => setContactEmail(e.target.value)}
+                onChange={(e) => {
+                  setContactEmail(e.target.value);
+                  if (e.target.value.trim()) {
+                    setMissingEmailAlert(false);
+                  }
+                }}
+                className={cn(
+                  missingEmailAlert &&
+                    !contactEmail.trim() &&
+                    "border-amber-500 ring-1 ring-amber-500/40",
+                )}
               />
             </div>
 
@@ -769,6 +841,51 @@ export function OutreachLeadCard({
             </div>
           ) : null}
 
+          {missingEmailAlert && !contactEmail.trim() ? (
+            <div
+              role="alert"
+              className="space-y-2 rounded-lg border border-amber-300 bg-amber-50/90 p-3 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100"
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                <div className="space-y-1">
+                  <p className="font-semibold">
+                    {isZh
+                      ? "未填写收件人邮箱：直接打开 Foxmail 时收件人栏会是空的"
+                      : "Recipient email is empty — Foxmail's To field will be blank"}
+                  </p>
+                  <p className="opacity-90">
+                    {isZh
+                      ? "该机构官网暂未抓到公开邮箱。请先在上方「收件人邮箱」补填地址，或确认留空直接打开 Foxmail。"
+                      : "No public email was extracted from this site. Enter an email above first, or continue with a blank To field."}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                <Button type="button" size="sm" onClick={() => emailInputRef.current?.focus()}>
+                  {isZh ? "去填写收件人邮箱" : "Fill recipient email"}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setMissingEmailAlert(false)}
+                >
+                  {isZh ? "取消" : "Cancel"}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => void handleOpenFoxmail({ allowEmptyEmail: true })}
+                >
+                  {isZh ? "仍要打开（收件人留空）" : "Open anyway (blank To)"}
+                </Button>
+              </div>
+            </div>
+          ) : null}
+
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             <div className="flex flex-wrap items-center gap-2">
               <Button
@@ -777,6 +894,11 @@ export function OutreachLeadCard({
                 onClick={() => void handleOpenFoxmail()}
                 disabled={isCheckingDuplicate || (!emailBody.trim() && !contactEmail.trim())}
                 className="gap-1.5"
+                title={
+                  isZh
+                    ? "打开 Foxmail 写信窗口（预填收件人与主题），并自动复制完整分段正文到剪贴板"
+                    : "Open Foxmail with recipient & subject and copy formatted body to clipboard"
+                }
               >
                 <Send className="size-3.5" aria-hidden="true" />
                 {isCheckingDuplicate
@@ -884,6 +1006,63 @@ export function OutreachLeadCard({
               </Button>
             </div>
           </div>
+
+          {foxmailLaunchNotice ? (
+            <div
+              role="status"
+              className={cn(
+                "flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs",
+                foxmailLaunchNotice.status === "copied"
+                  ? "border-emerald-300 bg-emerald-50/90 text-emerald-950 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-100"
+                  : "border-amber-300 bg-amber-50/90 text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100",
+              )}
+            >
+              <div className="flex items-start gap-2">
+                {foxmailLaunchNotice.status === "copied" ? (
+                  <Check
+                    className="mt-0.5 size-4 shrink-0 text-emerald-600 dark:text-emerald-400"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                )}
+                <span>
+                  {foxmailLaunchNotice.status === "copied"
+                    ? isZh
+                      ? foxmailLaunchNotice.hasRecipient
+                        ? "已打开 Foxmail（收件人与主题已预填），完整分段正文已复制到剪贴板 —— 切到 Foxmail 正文顶部直接按一下 Ctrl+V 粘贴即可（不会覆盖底部签名）。"
+                        : "已打开 Foxmail（主题已预填，收件人留空），完整分段正文已复制到剪贴板 —— 切到 Foxmail 按 Ctrl+V 粘贴并补填收件人即可。"
+                      : foxmailLaunchNotice.hasRecipient
+                        ? "Foxmail opened (To & Subject filled) and formatted body copied — press Ctrl+V at the top of the body (your signature stays intact)."
+                        : "Foxmail opened (Subject filled, To blank) and formatted body copied — press Ctrl+V and fill the recipient."
+                    : isZh
+                      ? "已打开 Foxmail，但浏览器拦截了自动复制 —— 请点击右侧「复制正文」后再切到 Foxmail 按 Ctrl+V 粘贴。"
+                      : "Foxmail opened, but automatic clipboard copy was blocked — click Copy body and paste with Ctrl+V in Foxmail."}
+                </span>
+              </div>
+
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void handleCopyBodyOnly()}
+                className="h-7 gap-1 px-2 text-[11px]"
+              >
+                {copiedBodyOnly ? (
+                  <Check className="size-3 text-emerald-600" aria-hidden="true" />
+                ) : (
+                  <Copy className="size-3" aria-hidden="true" />
+                )}
+                {copiedBodyOnly
+                  ? isZh
+                    ? "已复制正文"
+                    : "Body copied"
+                  : isZh
+                    ? "重新复制正文"
+                    : "Copy body again"}
+              </Button>
+            </div>
+          ) : null}
         </CardContent>
       ) : null}
     </Card>

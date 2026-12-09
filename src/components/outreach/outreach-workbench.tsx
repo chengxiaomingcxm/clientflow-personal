@@ -37,7 +37,7 @@ import { cn } from "@/lib/utils";
 import type { OutreachLeadStatus } from "@/types/database";
 
 type AcquisitionTab = "discover" | "import" | "bookmarklet";
-type FilterStatus = "all" | "high_fit" | "send_now" | OutreachLeadStatus;
+type FilterStatus = "all" | "has_email" | "high_fit" | "send_now" | OutreachLeadStatus;
 
 const DISCOVERY_PRESETS = [
   {
@@ -246,6 +246,11 @@ export function OutreachWorkbench({
     return { total, strongFit, sent, converted };
   }, [leads]);
 
+  const hasEmailCount = useMemo(
+    () => leads.filter((l) => Boolean(l.contactEmail?.trim()) && l.status !== "skipped").length,
+    [leads],
+  );
+
   const sendNowIds = useMemo(() => {
     const ids = new Set<string>();
     if (nowMs === null || !userTimeZone) return ids;
@@ -272,7 +277,9 @@ export function OutreachWorkbench({
   const filteredLeads = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return leads.filter((lead) => {
-      if (statusFilter === "high_fit") {
+      if (statusFilter === "has_email") {
+        if (!lead.contactEmail?.trim() || lead.status === "skipped") return false;
+      } else if (statusFilter === "high_fit") {
         if (lead.fitVerdict !== "strong_fit" || lead.status === "skipped") return false;
       } else if (statusFilter === "send_now") {
         if (!sendNowIds.has(lead.id)) return false;
@@ -1600,6 +1607,11 @@ export function OutreachWorkbench({
             {(
               [
                 { id: "all", zh: "全部", en: "All" },
+                {
+                  id: "has_email",
+                  zh: `已有邮箱 (${hasEmailCount})`,
+                  en: `Has email (${hasEmailCount})`,
+                },
                 { id: "high_fit", zh: "高匹配推荐", en: "Strong fit" },
                 {
                   id: "send_now",
