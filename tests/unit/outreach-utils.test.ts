@@ -226,16 +226,23 @@ describe("outreach Clutch bookmarklet & Foxmail mailto builder", () => {
     });
   });
 
-  it("builds CRLF-encoded mailto links for Foxmail and flags oversized bodies", () => {
+  it("builds CRLF-encoded mailto links for Foxmail, sanitizes ampersands, and flags oversized bodies", () => {
     const shortResult = buildFoxmailMailto({
       to: "hello@agency.com",
-      subject: "Quick question",
-      body: "Line 1\nLine 2",
+      subject: "R&D & Quick question",
+      body: "Line 1\nAI Workflow & Native iOS\nLine 3",
     });
 
     expect(shortResult.exceedsMailtoLimit).toBe(false);
-    expect(shortResult.href).toContain("mailto:hello%40agency.com?subject=Quick%20question");
-    expect(shortResult.href).toContain("Line%201%0D%0ALine%202");
+    expect(shortResult.sanitizedAmpersand).toBe(true);
+    expect(shortResult.href).not.toContain("%26");
+    expect(shortResult.href).toContain(
+      "mailto:hello%40agency.com?subject=R%20and%20D%20and%20Quick%20question",
+    );
+    expect(shortResult.href).toContain(
+      "Line%201%0D%0AAI%20Workflow%20and%20Native%20iOS%0D%0ALine%203",
+    );
+    expect(shortResult.fullBodyForClipboard).toBe("Line 1\nAI Workflow & Native iOS\nLine 3");
 
     const longBody = "A".repeat(2500);
     const longResult = buildFoxmailMailto({
@@ -245,6 +252,7 @@ describe("outreach Clutch bookmarklet & Foxmail mailto builder", () => {
     });
     expect(longResult.exceedsMailtoLimit).toBe(true);
     expect(longResult.href.length).toBeLessThanOrEqual(SAFE_MAILTO_URL_LIMIT);
+    expect(longResult.fullBodyForClipboard).toBe(longBody);
     expect(longResult.fullTextForClipboard).toContain(longBody);
   });
 });

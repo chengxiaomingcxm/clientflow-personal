@@ -12,11 +12,21 @@ export const SAFE_MAILTO_URL_LIMIT = 1800;
 export type FoxmailMailtoResult = {
   href: string;
   exceedsMailtoLimit: boolean;
+  sanitizedAmpersand: boolean;
+  fullBodyForClipboard: string;
   fullTextForClipboard: string;
 };
 
+/**
+ * Windows 版 Foxmail 7.2 在解析 `mailto:` 时会先解码 `%26` 再按 `&` 切分查询参数，
+ * 导致正文或主题中只要出现 `&` 其后内容就会被直接丢弃；因此入参前需替换 `&` 以防截断。
+ */
+export function sanitizeForFoxmailMailto(value: string): string {
+  return value.replace(/[ \t]*&[ \t]*/g, " and ").replace(/^ and /gm, "and ");
+}
+
 function encodeMailtoParam(value: string): string {
-  const crlfNormalized = value.replace(/\r?\n/g, "\r\n");
+  const crlfNormalized = sanitizeForFoxmailMailto(value).replace(/\r?\n/g, "\r\n");
   return encodeURIComponent(crlfNormalized);
 }
 
@@ -32,6 +42,7 @@ export function buildFoxmailMailto({
   const recipient = (to ?? "").trim();
   const cleanSubject = (subject ?? "").trim();
   const cleanBody = (body ?? "").trim();
+  const sanitizedAmpersand = cleanSubject.includes("&") || cleanBody.includes("&");
 
   const fullHref = buildRawHref(recipient, cleanSubject, cleanBody);
   const fullTextForClipboard = [
@@ -47,6 +58,8 @@ export function buildFoxmailMailto({
     return {
       href: fullHref,
       exceedsMailtoLimit: false,
+      sanitizedAmpersand,
+      fullBodyForClipboard: cleanBody,
       fullTextForClipboard,
     };
   }
@@ -65,6 +78,8 @@ export function buildFoxmailMailto({
       return {
         href: candidate,
         exceedsMailtoLimit: true,
+        sanitizedAmpersand,
+        fullBodyForClipboard: cleanBody,
         fullTextForClipboard,
       };
     }
@@ -73,6 +88,8 @@ export function buildFoxmailMailto({
   return {
     href: buildRawHref(recipient, cleanSubject, "[Full email copied to clipboard — press Ctrl+V]"),
     exceedsMailtoLimit: true,
+    sanitizedAmpersand,
+    fullBodyForClipboard: cleanBody,
     fullTextForClipboard,
   };
 }

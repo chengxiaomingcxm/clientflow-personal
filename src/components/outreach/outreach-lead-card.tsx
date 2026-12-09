@@ -253,13 +253,18 @@ export function OutreachLeadCard({
       body: emailBody,
     });
 
-    if (mailto.exceedsMailtoLimit && navigator.clipboard?.writeText) {
+    // 每次唤起 Foxmail 都同步将带完整换行与原样 `&` 的正文写入剪贴板，便于直接 Ctrl+A -> Ctrl+V 恢复排版
+    if (mailto.fullBodyForClipboard && navigator.clipboard?.writeText) {
       try {
-        await navigator.clipboard.writeText(emailBody);
+        await navigator.clipboard.writeText(mailto.fullBodyForClipboard);
         onNotice(
           isZh
-            ? "邮件正文较长：已唤起 Foxmail，同时将完整正文自动复制到剪贴板（若窗口内被截断，直接 Ctrl+V 粘贴即可）。"
-            : "Long email: opened Foxmail and copied the full body to your clipboard (press Ctrl+V if truncated).",
+            ? mailto.exceedsMailtoLimit
+              ? "邮件正文较长：已唤起 Foxmail，同时将完整正文自动复制到剪贴板（若窗口内被截断，在正文区按 Ctrl+A → Ctrl+V 粘贴即可）。"
+              : "已唤起 Foxmail，同时已将带完整段落换行的正文自动复制到剪贴板（若 Foxmail 合并了换行，在正文区按 Ctrl+A → Ctrl+V 即可恢复完整排版）。"
+            : mailto.exceedsMailtoLimit
+              ? "Long email: opened Foxmail and copied the full body to your clipboard (press Ctrl+A then Ctrl+V if truncated)."
+              : "Opened Foxmail and copied the formatted email body to your clipboard (press Ctrl+A then Ctrl+V to restore line breaks).",
         );
       } catch {
         // 忽略剪贴板权限拒绝
