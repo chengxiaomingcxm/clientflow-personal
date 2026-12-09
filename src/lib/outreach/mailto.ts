@@ -105,3 +105,72 @@ function buildRawHref(recipient: string, subject: string, body: string): string 
   const query = params.join("&");
   return `mailto:${encodeURIComponent(recipient)}${query ? `?${query}` : ""}`;
 }
+
+function encodeBase64Utf8(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  let binary = "";
+  for (const byte of bytes) {
+    binary += String.fromCharCode(byte);
+  }
+  return btoa(binary);
+}
+
+function encodeRfc2047Header(rawValue: string): string {
+  const singleLine = rawValue.replace(/[\r\n]+/g, " ").trim();
+  if (!singleLine) return "";
+  if (/^[\x20-\x7E]*$/.test(singleLine)) {
+    return singleLine;
+  }
+  return `=?UTF-8?B?${encodeBase64Utf8(singleLine)}?=`;
+}
+
+export type OutreachEmlDraft = {
+  filename: string;
+  content: string;
+};
+
+/**
+ * 生成带 `X-Unsent: 1` 的标准 `.eml` 草稿文件内容，双击即可由桌面 Foxmail 直接以写信窗口打开，
+ * 100% 保留完整空行段落、`&` 符号及中文字符，彻底绕过 Foxmail 对 `mailto:` 的换行折叠与截断限制。
+ */
+export function buildOutreachEmlDraft({
+  to,
+  subject,
+  body,
+  domain,
+}: {
+  to?: string | null;
+  subject?: string | null;
+  body?: string | null;
+  domain?: string | null;
+}): OutreachEmlDraft {
+  const recipient = (to ?? "").replace(/[\r\n]+/g, " ").trim();
+  const cleanSubject = (subject ?? "").replace(/[\r\n]+/g, " ").trim();
+  const cleanBody = (body ?? "").trim().replace(/\r?\n/g, "\r\n");
+
+  const slug =
+    (domain ?? "outreach-draft")
+      .trim()
+      .toLowerCase()
+      .replace(/^www\./, "")
+      .replace(/[^a-z0-9.-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 60) || "outreach-draft";
+
+  const headers: string[] = [];
+  if (recipient) {
+    headers.push(`To: ${recipient}`);
+  }
+  if (cleanSubject) {
+    headers.push(`Subject: ${encodeRfc2047Header(cleanSubject)}`);
+  }
+  headers.push("X-Unsent: 1");
+  headers.push("MIME-Version: 1.0");
+  headers.push('Content-Type: text/plain; charset="utf-8"');
+  headers.push("Content-Transfer-Encoding: 8bit");
+
+  return {
+    filename: `foxmail-${slug}.eml`,
+    content: `${headers.join("\r\n")}\r\n\r\n${cleanBody}\r\n`,
+  };
+}

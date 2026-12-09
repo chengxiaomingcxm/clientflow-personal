@@ -6,6 +6,7 @@ import {
   Clock,
   Copy,
   ExternalLink,
+  FileDown,
   Mail,
   Send,
   ShieldAlert,
@@ -28,7 +29,7 @@ import {
   type DuplicateMatchSource,
   type OutreachSentRecord,
 } from "@/lib/outreach/duplicate-guard";
-import { buildFoxmailMailto } from "@/lib/outreach/mailto";
+import { buildFoxmailMailto, buildOutreachEmlDraft } from "@/lib/outreach/mailto";
 import type { OutreachLead } from "@/lib/outreach/queries";
 import { getSendTimeRecommendation, type SendWindowStatus } from "@/lib/outreach/timezone";
 import { cn } from "@/lib/utils";
@@ -132,6 +133,7 @@ export function OutreachLeadCard({
   const [isSavingDraft, setIsSavingDraft] = useState(false);
   const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
   const [isCheckingDuplicate, setIsCheckingDuplicate] = useState(false);
+  const [pendingLaunchMode, setPendingLaunchMode] = useState<"mailto" | "eml">("mailto");
   const [duplicateCheckAlert, setDuplicateCheckAlert] = useState<DuplicateCheckResult | null>(null);
   const [copiedId, setCopiedId] = useState(false);
   const [copiedSchedule, setCopiedSchedule] = useState(false);
@@ -244,8 +246,38 @@ export function OutreachLeadCard({
         foxmail_launch: "Foxmail Opened",
       };
 
-  async function proceedOpenFoxmail() {
+  async function proceedSendLaunch(mode: "mailto" | "eml") {
     setDuplicateCheckAlert(null);
+
+    if (mode === "eml") {
+      const eml = buildOutreachEmlDraft({
+        to: contactEmail,
+        subject: emailSubject,
+        body: emailBody,
+        domain: lead.normalizedDomain,
+      });
+      const blob = new Blob([eml.content], { type: "message/rfc822;charset=utf-8" });
+      const blobUrl = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = blobUrl;
+      link.download = eml.filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
+
+      onNotice(
+        isZh
+          ? `已生成完整排版草稿「${eml.filename}」：用 Foxmail 打开即可直接呈现分段换行与原样 & 符号。`
+          : `Downloaded formatted draft "${eml.filename}" — open it in Foxmail to preserve line breaks and symbols.`,
+      );
+      void onRecordFoxmailLaunch({
+        recipientEmail: contactEmail,
+        normalizedDomain: lead.normalizedDomain,
+        subject: emailSubject,
+      });
+      return;
+    }
 
     const mailto = buildFoxmailMailto({
       to: contactEmail,
@@ -279,7 +311,8 @@ export function OutreachLeadCard({
     });
   }
 
-  async function handleOpenFoxmail() {
+  async function handleLaunchFoxmail(mode: "mailto" | "eml") {
+    setPendingLaunchMode(mode);
     setIsCheckingDuplicate(true);
     setDuplicateCheckAlert(null);
 
@@ -305,7 +338,7 @@ export function OutreachLeadCard({
         return;
       }
 
-      await proceedOpenFoxmail();
+      await proceedSendLaunch(mode);
     } finally {
       setIsCheckingDuplicate(false);
     }
@@ -764,9 +797,15 @@ export function OutreachLeadCard({
                   type="button"
                   size="sm"
                   variant="destructive"
-                  onClick={() => void proceedOpenFoxmail()}
+                  onClick={() => void proceedSendLaunch(pendingLaunchMode)}
                 >
-                  {isZh ? "确认仍要打开 Foxmail" : "Open Foxmail anyway"}
+                  {pendingLaunchMode === "eml"
+                    ? isZh
+                      ? "确认仍要导出草稿 (.eml)"
+                      : "Download draft anyway"
+                    : isZh
+                      ? "确认仍要打开 Foxmail"
+                      : "Open Foxmail anyway"}
                 </Button>
               </div>
             </div>
@@ -777,7 +816,7 @@ export function OutreachLeadCard({
               <Button
                 type="button"
                 size="sm"
-                onClick={() => void handleOpenFoxmail()}
+                onClick={() => void handleLaunchFoxmail("mailto")}
                 disabled={isCheckingDuplicate || (!emailBody.trim() && !contactEmail.trim())}
                 className="gap-1.5"
               >
@@ -789,6 +828,23 @@ export function OutreachLeadCard({
                   : isZh
                     ? "在 Foxmail 中打开"
                     : "Open in Foxmail"}
+              </Button>
+
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void handleLaunchFoxmail("eml")}
+                disabled={isCheckingDuplicate || (!emailBody.trim() && !contactEmail.trim())}
+                className="gap-1.5"
+                title={
+                  isZh
+                    ? "生成带完整换行和原样符号的标准 .eml 草稿文件"
+                    : "Download RFC-822 .eml draft preserving all line breaks"
+                }
+              >
+                <FileDown className="size-3.5" aria-hidden="true" />
+                {isZh ? "Foxmail 草稿 (.eml)" : "Foxmail Draft (.eml)"}
               </Button>
 
               <Button

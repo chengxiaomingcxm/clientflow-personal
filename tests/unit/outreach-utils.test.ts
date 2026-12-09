@@ -9,9 +9,14 @@ import {
   evaluateLeadHeuristically,
   outreachEvaluationSchema,
   prefersAsyncCommunication,
+  summarizeSkillsForPitch,
 } from "@/lib/outreach/heuristic";
 import { isOutreachEnabledClient, isOutreachEnabledServer } from "@/lib/outreach/feature";
-import { buildFoxmailMailto, SAFE_MAILTO_URL_LIMIT } from "@/lib/outreach/mailto";
+import {
+  buildFoxmailMailto,
+  buildOutreachEmlDraft,
+  SAFE_MAILTO_URL_LIMIT,
+} from "@/lib/outreach/mailto";
 import {
   isDirectoryDomain,
   isPublicWebsiteUrl,
@@ -259,6 +264,24 @@ describe("outreach Clutch bookmarklet & Foxmail mailto builder", () => {
     expect(longResult.fullBodyForClipboard).toBe(longBody);
     expect(longResult.fullTextForClipboard).toContain(longBody);
   });
+
+  it("builds RFC-822 X-Unsent EML drafts preserving CRLF line breaks, UTF-8 subjects, and ampersands", () => {
+    const eml = buildOutreachEmlDraft({
+      to: "hello@pragmati.ca",
+      subject: "合作探讨 & Full-Stack Support",
+      body: "Hi Pragmatica team,\n\nI'm an Independent AI Workflow & iOS Engineer.\n\nRegards",
+      domain: "www.pragmati.ca",
+    });
+
+    expect(eml.filename).toBe("foxmail-pragmati.ca.eml");
+    expect(eml.content).toContain("To: hello@pragmati.ca\r\n");
+    expect(eml.content).toContain("Subject: =?UTF-8?B?");
+    expect(eml.content).toContain("X-Unsent: 1\r\n");
+    expect(eml.content).toContain('Content-Type: text/plain; charset="utf-8"\r\n');
+    expect(eml.content).toContain(
+      "\r\n\r\nHi Pragmatica team,\r\n\r\nI'm an Independent AI Workflow & iOS Engineer.\r\n\r\nRegards\r\n",
+    );
+  });
 });
 
 describe("outreach heuristic evaluator", () => {
@@ -324,7 +347,7 @@ describe("outreach heuristic evaluator", () => {
       profile: { ...asyncProfile, emailLanguage: "zh" },
     });
     expect(zhResult.emailBody).not.toContain("10 分钟");
-    expect(zhResult.emailBody).toContain("邮件与文档异步高效协作");
+    expect(zhResult.emailBody).toContain("邮件与文档异步协作");
 
     const parsedDecimal = outreachEvaluationSchema.safeParse({
       fitScore: "87.6",
@@ -337,5 +360,26 @@ describe("outreach heuristic evaluator", () => {
     if (parsedDecimal.success) {
       expect(parsedDecimal.data.fitScore).toBe(88);
     }
+
+    // 留空「邮件签名」时不得再强制拼接签名行，技能超过 6 项自动精简，作品集网址仅出现一次
+    expect(
+      summarizeSkillsForPitch("TS, Next, React, Python, Postgres, Supabase, AI, Stripe, Swift", 6),
+    ).toBe("TS, Next, React, Python, Postgres, Supabase");
+
+    const noSigResult = evaluateLeadHeuristically({
+      companyName: "Pragmatica",
+      websiteUrl: "https://www.pragmati.ca",
+      websiteSummary: "Brand identity and UX design studio.",
+      discoveredEmails: ["hello@pragmati.ca"],
+      profile: {
+        ...asyncProfile,
+        skills: "TypeScript, Next.js, React, Python, PostgreSQL, Supabase, OpenAI, Stripe, Swift",
+        emailSignature: "",
+      },
+    });
+    expect(noSigResult.emailBody).not.toContain("Chengming");
+    expect(noSigResult.emailBody).not.toContain("Stripe");
+    expect(noSigResult.emailBody.match(/https:\/\/chengxiaoming\.dev/g)).toHaveLength(1);
+    expect(noSigResult.emailBody.endsWith("Figma link.")).toBe(true);
   });
 });

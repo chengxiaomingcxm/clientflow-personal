@@ -36,6 +36,26 @@ export type OutreachProfileInput = {
   emailLanguage: "en" | "zh";
 };
 
+/** 从长串技术栈文本中提炼前 N 项核心技能并去重，避免在开发信首段堆砌过多名词。 */
+export function summarizeSkillsForPitch(skills: string, maxItems = 6): string {
+  const parts = skills
+    .split(/[,，/、]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const seen = new Set<string>();
+  const picked: string[] = [];
+  for (const part of parts) {
+    const key = part.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    picked.push(part);
+    if (picked.length >= maxItems) break;
+  }
+
+  return picked.join(", ");
+}
+
 /** 判断开发者画像是否明确偏好异步/书面沟通（避免语音或视频会议）。 */
 export function prefersAsyncCommunication(profile: OutreachProfileInput): boolean {
   const corpus = `${profile.headline} ${profile.idealClientCriteria} ${profile.emailSignature}`;
@@ -114,58 +134,62 @@ export function evaluateLeadHeuristically({
   const fitVerdict: OutreachFitVerdict =
     score >= 75 ? "strong_fit" : score >= 50 ? "possible_fit" : "skip";
 
-  const senderName = profile.senderName.trim() || "Independent Full-Stack Developer";
-  const headline = profile.headline.trim() || "Full-Stack Next.js & AI Product Engineer";
-  const skills = profile.skills.trim() || "Next.js, React, TypeScript, Supabase, AI integrations";
+  const rawHeadline = profile.headline.trim() || "Full-Stack Next.js & AI Product Engineer";
+  const rawSkills =
+    profile.skills.trim() || "Next.js, React, TypeScript, Supabase, AI integrations";
+  const pitchSkills = summarizeSkillsForPitch(rawSkills, 6) || rawSkills;
   const portfolio = profile.portfolioUrl.trim();
-  const signature =
-    profile.emailSignature.trim() || [senderName, headline, portfolio].filter(Boolean).join("\n");
+  // 留空「邮件签名」时不再额外拼接姓名/标题/网址，避免与 Foxmail 自动附带的签名重复
+  const signature = profile.emailSignature.trim();
 
   const isZhEmail = profile.emailLanguage === "zh";
   const isAsyncPreferred = prefersAsyncCommunication(profile);
-  const introRoleStatement = /^independent\b/i.test(headline)
-    ? `I'm an ${headline}`
-    : `I'm an independent ${headline}`;
+  const introRoleStatement = /^independent\b/i.test(rawHeadline)
+    ? `I'm an ${rawHeadline}`
+    : `I'm an independent ${rawHeadline}`;
 
   const emailSubject = isZhEmail
     ? `合作探讨：为 ${companyName} 提供独立全栈开发支持`
     : `Overflow full-stack dev support for ${companyName}`;
 
-  const emailBody = isZhEmail
+  const rawLines = isZhEmail
     ? [
         `${companyName} 团队您好：`,
         "",
         `浏览了贵司官网（${websiteUrl}），很欣赏你们在设计交付上的专业水准。`,
-        `我是一名专注于 ${skills} 的独立全栈工程师（${headline}），长期协助设计工作室将设计稿高保真落地为可上线的 Web 应用与 AI 功能。`,
         "",
-        "如果你们近期有项目排期紧张或缺少专职前端/全栈开发支持，我很乐意以按项目或外包协作者的方式快速补位。",
-        portfolio ? `作品集与过往案例参考：${portfolio}` : "",
+        `我是一名专注于 ${pitchSkills} 的独立全栈工程师（${rawHeadline}），长期协助设计工作室将设计稿高保真落地为 Web 应用与 AI 工作流。`,
+        "",
+        portfolio
+          ? `若你们近期排期紧张或缺少全栈开发补位，我很乐意以按项目或外包形式高效协作（作品集参考：${portfolio}）。`
+          : "若你们近期排期紧张或缺少专职前端/全栈开发支持，我很乐意以按项目或外包协作者方式高效补位。",
         "",
         isAsyncPreferred
-          ? "如果方便，欢迎直接回复本邮件并附上需求文档或 Figma 链接——我们可以全程通过邮件与文档异步高效协作。"
+          ? "如果方便，欢迎直接回复本邮件并附上需求文档或 Figma 链接——我们可以全程通过邮件与文档异步协作。"
           : "期待有机会简短交流 10 分钟！",
-        "",
-        signature,
+        ...(signature ? ["", signature] : []),
       ]
-        .filter((line, idx, arr) => !(line === "" && arr[idx - 1] === ""))
-        .join("\n")
     : [
         `Hi ${companyName} team,`,
         "",
         `I came across your work at ${websiteUrl} and really liked your studio's design direction.`,
-        `${introRoleStatement} specializing in ${skills}. I partner with design-led agencies as a reliable white-label or overflow engineering partner when client projects require custom full-stack builds, Next.js apps, or AI workflows.`,
         "",
-        "If your team ever needs extra engineering capacity without adding full-time headcount, I'd love to share a few recent builds and see if I can help on an upcoming project.",
-        portfolio ? `Portfolio: ${portfolio}` : "",
+        `${introRoleStatement} focusing on ${pitchSkills}. I help design-led studios ship custom web apps, Next.js builds, and AI workflows when teams need dependable overflow engineering support.`,
+        "",
+        portfolio
+          ? `Happy to share relevant builds if helpful — you can also browse my recent work at ${portfolio}.`
+          : "If your team ever needs extra engineering capacity without adding full-time headcount, I'd love to help on an upcoming build.",
         "",
         isAsyncPreferred
           ? "If you have an upcoming project where an async engineering partner could help, feel free to reply here with a brief scope or Figma link."
           : "Open to a quick 10-minute intro chat?",
-        "",
-        signature,
-      ]
-        .filter((line, idx, arr) => !(line === "" && arr[idx - 1] === ""))
-        .join("\n");
+        ...(signature ? ["", signature] : []),
+      ];
+
+  const emailBody = rawLines
+    .filter((line, idx, arr) => !(line === "" && (idx === 0 || arr[idx - 1] === "")))
+    .join("\n")
+    .trim();
 
   const detectedLocation =
     location?.trim() || extractLocationHintFromWebsiteText(websiteSummary) || "";
