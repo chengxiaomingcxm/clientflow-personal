@@ -6,6 +6,8 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  Eye,
+  EyeOff,
   FileSpreadsheet,
   Globe,
   RefreshCw,
@@ -37,7 +39,41 @@ import { cn } from "@/lib/utils";
 import type { OutreachLeadStatus } from "@/types/database";
 
 type AcquisitionTab = "discover" | "import" | "bookmarklet";
-type FilterStatus = "all" | "has_email" | "high_fit" | "send_now" | OutreachLeadStatus;
+type ActiveFilterStatus = "pending" | "has_email" | "high_fit" | "send_now" | "new" | "evaluated";
+type ProcessedFilterStatus = "processed" | "sent" | "replied" | "converted" | "skipped" | "all";
+type FilterStatus = ActiveFilterStatus | ProcessedFilterStatus;
+
+const PROCESSED_STATUSES = new Set<OutreachLeadStatus>(["sent", "replied", "converted", "skipped"]);
+
+const PROCESSED_FILTER_SET = new Set<FilterStatus>([
+  "processed",
+  "sent",
+  "replied",
+  "converted",
+  "skipped",
+  "all",
+]);
+
+function isProcessedLeadStatus(status: OutreachLeadStatus): boolean {
+  return PROCESSED_STATUSES.has(status);
+}
+
+function getLeadStatusLabel(status: OutreachLeadStatus, isZh: boolean): string {
+  switch (status) {
+    case "new":
+      return isZh ? "待评估" : "New";
+    case "evaluated":
+      return isZh ? "已评估" : "Evaluated";
+    case "sent":
+      return isZh ? "已发送" : "Sent";
+    case "replied":
+      return isZh ? "已回复" : "Replied";
+    case "converted":
+      return isZh ? "已转客户" : "Converted";
+    case "skipped":
+      return isZh ? "已跳过" : "Skipped";
+  }
+}
 
 const DISCOVERY_PRESETS = [
   {
@@ -199,8 +235,9 @@ export function OutreachWorkbench({
   const pendingBatchParam = useSyncExternalStore(subscribeHash, readBatchHash, () => null);
   const [bookmarkletCopied, setBookmarkletCopied] = useState(false);
 
-  // 筛选与批量评估状态
-  const [statusFilter, setStatusFilter] = useState<FilterStatus>("all");
+  // 筛选与批量评估状态（默认只展示未处理的新客户/已评估客户，隐藏已发送/已跳过/已回复/已转客户）
+  const [statusFilter, setStatusFilter] = useState<FilterStatus>("pending");
+  const [showProcessedFilters, setShowProcessedFilters] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [evaluatingIds, setEvaluatingIds] = useState<Set<string>>(new Set());
   const [batchProgress, setBatchProgress] = useState<{ current: number; total: number } | null>(
@@ -234,29 +271,68 @@ export function OutreachWorkbench({
     [bookmarkletCode],
   );
 
-  const metrics = useMemo(() => {
-    const total = leads.length;
-    const strongFit = leads.filter(
-      (l) => l.fitVerdict === "strong_fit" && l.status !== "skipped",
-    ).length;
-    const sent = leads.filter((l) => l.status === "sent").length;
-    const converted = leads.filter(
-      (l) => l.status === "replied" || l.status === "converted",
-    ).length;
-    return { total, strongFit, sent, converted };
+  const statusCounts = useMemo(() => {
+    let pending = 0;
+    let processed = 0;
+    let hasEmail = 0;
+    let highFit = 0;
+    let newCount = 0;
+    let evaluated = 0;
+    let sent = 0;
+    let replied = 0;
+    let converted = 0;
+    let skipped = 0;
+
+    for (const lead of leads) {
+      const isProcessed = isProcessedLeadStatus(lead.status);
+      if (isProcessed) {
+        processed += 1;
+      } else {
+        pending += 1;
+        if (lead.contactEmail?.trim()) hasEmail += 1;
+        if (lead.fitVerdict === "strong_fit") highFit += 1;
+      }
+
+      if (lead.status === "new") newCount += 1;
+      else if (lead.status === "evaluated") evaluated += 1;
+      else if (lead.status === "sent") sent += 1;
+      else if (lead.status === "replied") replied += 1;
+      else if (lead.status === "converted") converted += 1;
+      else if (lead.status === "skipped") skipped += 1;
+    }
+
+    return {
+      total: leads.length,
+      pending,
+      processed,
+      hasEmail,
+      highFit,
+      newCount,
+      evaluated,
+      sent,
+      replied,
+      converted,
+      skipped,
+    };
   }, [leads]);
 
-  const hasEmailCount = useMemo(
-    () => leads.filter((l) => Boolean(l.contactEmail?.trim()) && l.status !== "skipped").length,
-    [leads],
-  );
+  const metrics = useMemo(() => {
+    return {
+      total: statusCounts.total,
+      pending: statusCounts.pending,
+      processed: statusCounts.processed,
+      strongFit: statusCounts.highFit,
+      sent: statusCounts.sent,
+      converted: statusCounts.replied + statusCounts.converted,
+    };
+  }, [statusCounts]);
 
   const sendNowIds = useMemo(() => {
     const ids = new Set<string>();
     if (nowMs === null || !userTimeZone) return ids;
     const now = new Date(nowMs);
     for (const lead of leads) {
-      if (lead.status === "sent" || lead.status === "converted" || lead.status === "skipped") {
+      if (isProcessedLeadStatus(lead.status)) {
         continue;
       }
       const rec = getSendTimeRecommendation({
@@ -274,31 +350,50 @@ export function OutreachWorkbench({
     return ids;
   }, [leads, locale, nowMs, userTimeZone]);
 
+  const matchesSearchQuery = useCallback((lead: OutreachLead, normalizedQuery: string) => {
+    if (!normalizedQuery) return true;
+    return (
+      lead.companyName.toLowerCase().includes(normalizedQuery) ||
+      lead.normalizedDomain.toLowerCase().includes(normalizedQuery) ||
+      (lead.contactEmail ?? "").toLowerCase().includes(normalizedQuery) ||
+      (lead.location ?? "").toLowerCase().includes(normalizedQuery)
+    );
+  }, []);
+
   const filteredLeads = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return leads.filter((lead) => {
-      if (statusFilter === "has_email") {
-        if (!lead.contactEmail?.trim() || lead.status === "skipped") return false;
+      const processed = isProcessedLeadStatus(lead.status);
+      if (statusFilter === "pending") {
+        if (processed) return false;
+      } else if (statusFilter === "has_email") {
+        if (processed || !lead.contactEmail?.trim()) return false;
       } else if (statusFilter === "high_fit") {
-        if (lead.fitVerdict !== "strong_fit" || lead.status === "skipped") return false;
+        if (processed || lead.fitVerdict !== "strong_fit") return false;
       } else if (statusFilter === "send_now") {
         if (!sendNowIds.has(lead.id)) return false;
+      } else if (statusFilter === "processed") {
+        if (!processed) return false;
       } else if (statusFilter !== "all" && lead.status !== statusFilter) {
         return false;
       }
 
-      if (!q) return true;
-      return (
-        lead.companyName.toLowerCase().includes(q) ||
-        lead.normalizedDomain.toLowerCase().includes(q) ||
-        (lead.contactEmail ?? "").toLowerCase().includes(q) ||
-        (lead.location ?? "").toLowerCase().includes(q)
-      );
+      return matchesSearchQuery(lead, q);
     });
-  }, [leads, searchQuery, sendNowIds, statusFilter]);
+  }, [leads, matchesSearchQuery, searchQuery, sendNowIds, statusFilter]);
+
+  const hiddenSearchMatchCount = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q || PROCESSED_FILTER_SET.has(statusFilter)) return 0;
+    return leads.filter((lead) => isProcessedLeadStatus(lead.status) && matchesSearchQuery(lead, q))
+      .length;
+  }, [leads, matchesSearchQuery, searchQuery, statusFilter]);
 
   const pendingEvaluateLeads = useMemo(
-    () => leads.filter((l) => l.status === "new" || l.fitScore === null),
+    () =>
+      leads.filter(
+        (l) => !isProcessedLeadStatus(l.status) && (l.status === "new" || l.fitScore === null),
+      ),
     [leads],
   );
 
@@ -387,6 +482,11 @@ export function OutreachWorkbench({
         setLeads((prev) => mergeImportedLeads(prev, data.inserted, data.enriched));
       }
 
+      if (data.inserted && data.inserted.length > 0 && PROCESSED_FILTER_SET.has(statusFilter)) {
+        setStatusFilter("pending");
+        setShowProcessedFilters(false);
+      }
+
       const enrichedSuffixZh =
         data.enrichedCount && data.enrichedCount > 0
           ? `，补全已存在线索地区/信息 ${data.enrichedCount} 条`
@@ -460,6 +560,11 @@ export function OutreachWorkbench({
         (data.enriched && data.enriched.length > 0)
       ) {
         setLeads((prev) => mergeImportedLeads(prev, data.inserted, data.enriched));
+      }
+
+      if (data.inserted && data.inserted.length > 0 && PROCESSED_FILTER_SET.has(statusFilter)) {
+        setStatusFilter("pending");
+        setShowProcessedFilters(false);
       }
 
       const enrichedSuffixZh =
@@ -664,10 +769,28 @@ export function OutreachWorkbench({
       return;
     }
     setLeads((prev) => prev.map((item) => (item.id === leadId ? data.lead! : item)));
-    setNotice({
-      variant: "default",
-      text: isZh ? "线索状态/邮件草稿已更新。" : "Lead updated.",
-    });
+    if (patch.status && isProcessedLeadStatus(patch.status)) {
+      const label = getLeadStatusLabel(patch.status, isZh);
+      setNotice({
+        variant: "default",
+        text: isZh
+          ? `已将「${data.lead.companyName}」标记为${label}，已从待处理列表自动隐藏（可在「已隐藏已处理」中随时查看）。`
+          : `Marked "${data.lead.companyName}" as ${label} and hid it from the active queue.`,
+      });
+    } else if (patch.status) {
+      const label = getLeadStatusLabel(patch.status, isZh);
+      setNotice({
+        variant: "default",
+        text: isZh
+          ? `已将「${data.lead.companyName}」恢复为${label}。`
+          : `Moved "${data.lead.companyName}" back to ${label}.`,
+      });
+    } else {
+      setNotice({
+        variant: "default",
+        text: isZh ? "线索状态/邮件草稿已更新。" : "Lead updated.",
+      });
+    }
   }
 
   async function handleConvertLead(leadId: string) {
@@ -938,9 +1061,19 @@ export function OutreachWorkbench({
 
       {/* 顶部统计指标 */}
       <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <StatCard label={isZh ? "线索总数" : "Total leads"} value={metrics.total} />
         <StatCard
-          label={isZh ? "高匹配推荐" : "Strong fit"}
+          label={isZh ? "待处理线索" : "Pending leads"}
+          value={metrics.pending}
+          hint={
+            metrics.processed > 0
+              ? isZh
+                ? `总计 ${metrics.total} · 已隐藏已处理 ${metrics.processed}`
+                : `${metrics.total} total · ${metrics.processed} processed hidden`
+              : undefined
+          }
+        />
+        <StatCard
+          label={isZh ? "待处理高匹配" : "Pending strong fit"}
           value={metrics.strongFit}
           tone="text-emerald-600 dark:text-emerald-400"
         />
@@ -1602,67 +1735,218 @@ export function OutreachWorkbench({
         ) : null}
 
         {/* 筛选与搜索栏 */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap gap-1.5">
-            {(
-              [
-                { id: "all", zh: "全部", en: "All" },
-                {
-                  id: "has_email",
-                  zh: `已有邮箱 (${hasEmailCount})`,
-                  en: `Has email (${hasEmailCount})`,
-                },
-                { id: "high_fit", zh: "高匹配推荐", en: "Strong fit" },
-                {
-                  id: "send_now",
-                  zh: nowMs !== null ? `适合现在发送 (${sendNowIds.size})` : "适合现在发送",
-                  en: nowMs !== null ? `Best to send now (${sendNowIds.size})` : "Best to send now",
-                },
-                { id: "new", zh: "待评估", en: "New" },
-                { id: "evaluated", zh: "已评估", en: "Evaluated" },
-                { id: "sent", zh: "已发送", en: "Sent" },
-                { id: "replied", zh: "已回复", en: "Replied" },
-                { id: "converted", zh: "已转客户", en: "Converted" },
-                { id: "skipped", zh: "已跳过", en: "Skipped" },
-              ] as const
-            ).map((item) => (
-              <Button
-                key={item.id}
-                type="button"
-                size="sm"
-                variant={statusFilter === item.id ? "default" : "outline"}
-                onClick={() => setStatusFilter(item.id)}
-              >
-                {isZh ? item.zh : item.en}
-              </Button>
-            ))}
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  {
+                    id: "pending",
+                    zh: `待处理 (${statusCounts.pending})`,
+                    en: `Pending (${statusCounts.pending})`,
+                  },
+                  {
+                    id: "has_email",
+                    zh: `已有邮箱 (${statusCounts.hasEmail})`,
+                    en: `Has email (${statusCounts.hasEmail})`,
+                  },
+                  {
+                    id: "high_fit",
+                    zh: `高匹配推荐 (${statusCounts.highFit})`,
+                    en: `Strong fit (${statusCounts.highFit})`,
+                  },
+                  {
+                    id: "send_now",
+                    zh: nowMs !== null ? `适合现在发送 (${sendNowIds.size})` : "适合现在发送",
+                    en:
+                      nowMs !== null ? `Best to send now (${sendNowIds.size})` : "Best to send now",
+                  },
+                  {
+                    id: "new",
+                    zh: `待评估 (${statusCounts.newCount})`,
+                    en: `New (${statusCounts.newCount})`,
+                  },
+                  {
+                    id: "evaluated",
+                    zh: `已评估 (${statusCounts.evaluated})`,
+                    en: `Evaluated (${statusCounts.evaluated})`,
+                  },
+                ] as const
+              ).map((item) => (
+                <Button
+                  key={item.id}
+                  type="button"
+                  size="sm"
+                  variant={statusFilter === item.id ? "default" : "outline"}
+                  onClick={() => setStatusFilter(item.id)}
+                >
+                  {isZh ? item.zh : item.en}
+                </Button>
+              ))}
+
+              {statusCounts.processed > 0 || showProcessedFilters ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={showProcessedFilters ? "secondary" : "ghost"}
+                  onClick={() => {
+                    if (showProcessedFilters) {
+                      setShowProcessedFilters(false);
+                      if (PROCESSED_FILTER_SET.has(statusFilter)) {
+                        setStatusFilter("pending");
+                      }
+                    } else {
+                      setShowProcessedFilters(true);
+                      setStatusFilter("processed");
+                    }
+                  }}
+                  className="gap-1.5 text-muted-foreground hover:text-foreground"
+                >
+                  {showProcessedFilters ? (
+                    <Eye className="size-3.5" aria-hidden="true" />
+                  ) : (
+                    <EyeOff className="size-3.5" aria-hidden="true" />
+                  )}
+                  {showProcessedFilters
+                    ? isZh
+                      ? `隐藏已处理 (${statusCounts.processed})`
+                      : `Hide processed (${statusCounts.processed})`
+                    : isZh
+                      ? `已隐藏已处理 (${statusCounts.processed})`
+                      : `Hidden processed (${statusCounts.processed})`}
+                </Button>
+              ) : null}
+            </div>
+
+            <div className="relative w-full sm:w-64">
+              <Search
+                className="pointer-events-none absolute top-2.5 left-2.5 size-4 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <Input
+                aria-label={isZh ? "搜索机构或域名" : "Search agencies"}
+                placeholder={isZh ? "搜索机构名、域名或邮箱..." : "Search agency, domain, email..."}
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="pl-8"
+              />
+            </div>
           </div>
 
-          <div className="relative w-full sm:w-64">
-            <Search
-              className="pointer-events-none absolute top-2.5 left-2.5 size-4 text-muted-foreground"
-              aria-hidden="true"
-            />
-            <Input
-              aria-label={isZh ? "搜索机构或域名" : "Search agencies"}
-              placeholder={isZh ? "搜索机构名、域名或邮箱..." : "Search agency, domain, email..."}
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="pl-8"
-            />
-          </div>
+          {showProcessedFilters ? (
+            <div className="flex flex-wrap items-center gap-1.5 rounded-lg border bg-muted/30 px-3 py-2">
+              <span className="mr-1 text-xs font-medium text-muted-foreground">
+                {isZh ? "已处理记录（默认隐藏）：" : "Processed leads (hidden by default):"}
+              </span>
+              {(
+                [
+                  {
+                    id: "processed",
+                    zh: `全部已处理 (${statusCounts.processed})`,
+                    en: `All processed (${statusCounts.processed})`,
+                  },
+                  {
+                    id: "sent",
+                    zh: `已发送 (${statusCounts.sent})`,
+                    en: `Sent (${statusCounts.sent})`,
+                  },
+                  {
+                    id: "replied",
+                    zh: `已回复 (${statusCounts.replied})`,
+                    en: `Replied (${statusCounts.replied})`,
+                  },
+                  {
+                    id: "converted",
+                    zh: `已转客户 (${statusCounts.converted})`,
+                    en: `Converted (${statusCounts.converted})`,
+                  },
+                  {
+                    id: "skipped",
+                    zh: `已跳过 (${statusCounts.skipped})`,
+                    en: `Skipped (${statusCounts.skipped})`,
+                  },
+                  {
+                    id: "all",
+                    zh: `全部含待处理 (${statusCounts.total})`,
+                    en: `All including pending (${statusCounts.total})`,
+                  },
+                ] as const
+              ).map((item) => (
+                <Button
+                  key={item.id}
+                  type="button"
+                  size="sm"
+                  variant={statusFilter === item.id ? "default" : "outline"}
+                  onClick={() => setStatusFilter(item.id)}
+                  className="h-7 px-2.5 text-xs"
+                >
+                  {isZh ? item.zh : item.en}
+                </Button>
+              ))}
+            </div>
+          ) : null}
         </div>
 
         {filteredLeads.length === 0 ? (
           <Card>
-            <CardContent className="py-10 text-center text-sm text-muted-foreground">
-              {leads.length === 0
-                ? isZh
-                  ? "暂无线索。请在上方使用「API 自动发现」、CSV 导入或 Clutch 整页书签添加首批设计机构。"
-                  : "No leads yet. Use API Discovery, CSV import, or the Clutch Bookmarklet above to add agencies."
-                : isZh
-                  ? "当前筛选条件下暂无匹配的线索。"
-                  : "No leads match your current filter."}
+            <CardContent className="space-y-3 py-10 text-center text-sm text-muted-foreground">
+              <p>
+                {leads.length === 0
+                  ? isZh
+                    ? "暂无线索。请在上方使用「API 自动发现」、CSV 导入或 Clutch 整页书签添加首批设计机构。"
+                    : "No leads yet. Use API Discovery, CSV import, or the Clutch Bookmarklet above to add agencies."
+                  : hiddenSearchMatchCount > 0
+                    ? isZh
+                      ? `当前待处理列表中未找到匹配项，但在已隐藏的已处理记录中有 ${hiddenSearchMatchCount} 条匹配。`
+                      : `No pending leads match your search, but ${hiddenSearchMatchCount} processed lead(s) match.`
+                    : !searchQuery.trim() &&
+                        !PROCESSED_FILTER_SET.has(statusFilter) &&
+                        statusCounts.pending === 0 &&
+                        statusCounts.processed > 0
+                      ? isZh
+                        ? `当前批次线索已全部处理完成（已自动隐藏 ${statusCounts.processed} 条已发送 / 已跳过 / 已回复 / 已转客户记录），可直接导入下一批新客户。`
+                        : `All leads in this batch are done (${statusCounts.processed} sent / skipped / replied / converted leads are hidden). Ready to import your next batch.`
+                      : isZh
+                        ? "当前筛选条件下暂无匹配的线索。"
+                        : "No leads match your current filter."}
+              </p>
+
+              {hiddenSearchMatchCount > 0 ? (
+                <div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setShowProcessedFilters(true);
+                      setStatusFilter("processed");
+                    }}
+                  >
+                    {isZh
+                      ? `查看已处理中的匹配项 (${hiddenSearchMatchCount})`
+                      : `View matches in processed (${hiddenSearchMatchCount})`}
+                  </Button>
+                </div>
+              ) : !searchQuery.trim() &&
+                !PROCESSED_FILTER_SET.has(statusFilter) &&
+                statusCounts.pending === 0 &&
+                statusCounts.processed > 0 ? (
+                <div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setShowProcessedFilters(true);
+                      setStatusFilter("processed");
+                    }}
+                  >
+                    {isZh
+                      ? `查看已处理记录 (${statusCounts.processed})`
+                      : `View processed leads (${statusCounts.processed})`}
+                  </Button>
+                </div>
+              ) : null}
             </CardContent>
           </Card>
         ) : (
@@ -1693,12 +1977,23 @@ export function OutreachWorkbench({
   );
 }
 
-function StatCard({ label, value, tone }: { label: string; value: number; tone?: string }) {
+function StatCard({
+  label,
+  value,
+  tone,
+  hint,
+}: {
+  label: string;
+  value: number;
+  tone?: string;
+  hint?: string;
+}) {
   return (
     <Card size="sm">
       <CardHeader>
         <CardDescription>{label}</CardDescription>
         <CardTitle className={cn("text-2xl font-semibold tabular-nums", tone)}>{value}</CardTitle>
+        {hint ? <p className="text-[11px] text-muted-foreground tabular-nums">{hint}</p> : null}
       </CardHeader>
     </Card>
   );

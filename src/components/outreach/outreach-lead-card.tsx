@@ -123,7 +123,10 @@ export function OutreachLeadCard({
   const isZh = locale === "zh";
 
   const [expanded, setExpanded] = useState(
-    lead.fitVerdict === "strong_fit" || lead.status === "evaluated",
+    (lead.fitVerdict === "strong_fit" || lead.status === "evaluated") &&
+      lead.status !== "sent" &&
+      lead.status !== "skipped" &&
+      lead.status !== "converted",
   );
   const [contactEmail, setContactEmail] = useState(lead.contactEmail ?? "");
   const [emailSubject, setEmailSubject] = useState(lead.emailSubject ?? "");
@@ -982,7 +985,19 @@ export function OutreachLeadCard({
                 </Button>
               )}
 
-              {lead.status !== "skipped" && lead.status !== "converted" ? (
+              {lead.status === "skipped" ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={isUpdatingStatus}
+                  onClick={() =>
+                    void handleStatusAction(lead.fitScore !== null ? "evaluated" : "new")
+                  }
+                >
+                  {isZh ? "恢复待处理" : "Restore pending"}
+                </Button>
+              ) : lead.status !== "converted" ? (
                 <Button
                   type="button"
                   variant="ghost"
