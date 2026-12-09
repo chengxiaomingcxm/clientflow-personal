@@ -263,6 +263,17 @@ describe("outreach Clutch bookmarklet & Foxmail mailto builder", () => {
     expect(longResult.href.length).toBeLessThanOrEqual(SAFE_MAILTO_URL_LIMIT);
     expect(longResult.fullBodyForClipboard).toBe(longBody);
     expect(longResult.fullTextForClipboard).toContain(longBody);
+
+    const omitBodyResult = buildFoxmailMailto({
+      to: "hello@agency.com",
+      subject: "Quick question",
+      body: "Paragraph 1\n\nParagraph 2 with R&D",
+      omitBody: true,
+    });
+    expect(omitBodyResult.href).toBe("mailto:hello%40agency.com?subject=Quick%20question");
+    expect(omitBodyResult.href).not.toContain("body=");
+    expect(omitBodyResult.exceedsMailtoLimit).toBe(false);
+    expect(omitBodyResult.fullBodyForClipboard).toBe("Paragraph 1\n\nParagraph 2 with R&D");
   });
 
   it("builds RFC-822 X-Unsent EML drafts preserving CRLF line breaks, UTF-8 subjects, and ampersands", () => {

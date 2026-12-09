@@ -34,17 +34,20 @@ export function buildFoxmailMailto({
   to,
   subject,
   body,
+  omitBody = false,
 }: {
   to?: string | null;
   subject?: string | null;
   body?: string | null;
+  omitBody?: boolean;
 }): FoxmailMailtoResult {
   const recipient = (to ?? "").trim();
   const cleanSubject = (subject ?? "").trim();
   const cleanBody = (body ?? "").trim();
-  const sanitizedAmpersand = cleanSubject.includes("&") || cleanBody.includes("&");
+  const mailtoBody = omitBody ? "" : cleanBody;
+  const sanitizedAmpersand = cleanSubject.includes("&") || (!omitBody && cleanBody.includes("&"));
 
-  const fullHref = buildRawHref(recipient, cleanSubject, cleanBody);
+  const fullHref = buildRawHref(recipient, cleanSubject, mailtoBody);
   const fullTextForClipboard = [
     recipient ? `To: ${recipient}` : null,
     cleanSubject ? `Subject: ${cleanSubject}` : null,
