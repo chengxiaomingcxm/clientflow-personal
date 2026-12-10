@@ -23,6 +23,11 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {
+  buildFollowUpEmailDraft,
+  getCampaignConfig,
+  isRoleBasedEmail,
+} from "@/lib/outreach/campaigns";
+import {
   findLocalSentRecordMatches,
   type DuplicateMatch,
   type DuplicateMatchSource,
@@ -53,6 +58,8 @@ const STATUS_BADGE_STYLES: Record<OutreachLeadStatus, string> = {
   sent: "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200",
   replied:
     "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-200",
+  bounced:
+    "border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-900 dark:bg-rose-950 dark:text-rose-200",
   converted:
     "border-purple-200 bg-purple-50 text-purple-800 dark:border-purple-900 dark:bg-purple-950 dark:text-purple-200",
   skipped: "border-muted bg-muted/40 text-muted-foreground",
@@ -78,6 +85,8 @@ export function OutreachLeadCard({
   sentRecords,
   nowMs,
   userTimeZone,
+  emailLanguage = "en",
+  emailSignature = "",
   isEvaluating,
   onEvaluate,
   onPatch,
@@ -91,6 +100,8 @@ export function OutreachLeadCard({
   sentRecords: OutreachSentRecord[];
   nowMs: number | null;
   userTimeZone: string | null;
+  emailLanguage?: "en" | "zh";
+  emailSignature?: string;
   isEvaluating: boolean;
   onEvaluate: (leadId: string) => Promise<void>;
   onPatch: (
@@ -102,6 +113,7 @@ export function OutreachLeadCard({
       emailBody?: string;
       location?: string;
       status?: OutreachLeadStatus;
+      followUpStage?: number;
       notes?: string;
     },
   ) => Promise<void>;
@@ -191,6 +203,7 @@ export function OutreachLeadCard({
         evaluated: "已评估",
         sent: "已发送",
         replied: "已回复",
+        bounced: "已退信",
         converted: "已转客户",
         skipped: "已跳过",
       }
@@ -199,9 +212,34 @@ export function OutreachLeadCard({
         evaluated: "Evaluated",
         sent: "Sent",
         replied: "Replied",
+        bounced: "Bounced",
         converted: "Converted",
         skipped: "Skipped",
       };
+
+  const campaignConfig = getCampaignConfig(lead.campaignKey);
+  const roleBasedWarning = isRoleBasedEmail(contactEmail);
+  const nextFollowUpStep: 1 | 2 = (lead.followUpStage ?? 0) >= 2 ? 2 : 1;
+
+  function handleGenerateFollowUpDraft() {
+    const draft = buildFollowUpEmailDraft({
+      companyName: lead.companyName,
+      contactName: lead.contactName,
+      originalSubject: emailSubject || lead.emailSubject,
+      campaignKey: lead.campaignKey,
+      step: nextFollowUpStep,
+      emailLanguage,
+      signature: emailSignature,
+    });
+    setEmailSubject(draft.subject);
+    setEmailBody(draft.body);
+    setExpanded(true);
+    onNotice(
+      isZh
+        ? `已生成第 ${nextFollowUpStep} 次短跟进草稿（${nextFollowUpStep === 1 ? "Day+3 轻提醒 + 免注册 Demo" : "Day+7 价值收尾"}），可直接点击「在 Foxmail 中打开」发送。`
+        : `Generated Follow-up #${nextFollowUpStep} draft. Click "Open in Foxmail" to send.`,
+    );
+  }
 
   const verdictLabels: Record<OutreachFitVerdict, string> = isZh
     ? {
@@ -418,6 +456,16 @@ export function OutreachLeadCard({
               <span className="rounded border bg-muted/40 px-1.5 py-0.5 text-[10px] text-muted-foreground uppercase">
                 {lead.source}
               </span>
+              <span className="rounded border border-primary/20 bg-primary/5 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                {isZh ? campaignConfig.shortLabelZh : campaignConfig.shortLabelEn}
+              </span>
+              {lead.status === "sent" && lead.followUpAt ? (
+                <span className="rounded border border-amber-200 bg-amber-50/70 px-1.5 py-0.5 text-[10px] text-amber-800 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-200">
+                  {isZh
+                    ? `跟进日 ${lead.followUpAt} · 第 ${lead.followUpStage ?? 1} 步`
+                    : `Follow-up ${lead.followUpAt} · Step ${lead.followUpStage ?? 1}`}
+                </span>
+              ) : null}
               {localDuplicateMatches.length > 0 ? (
                 <span
                   className={cn(
@@ -669,6 +717,13 @@ export function OutreachLeadCard({
                     "border-amber-500 ring-1 ring-amber-500/40",
                 )}
               />
+              {roleBasedWarning ? (
+                <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                  {isZh
+                    ? "提示：当前为通用邮箱（回复率较低），建议优先替换为决策人个人工作邮箱。"
+                    : "Tip: Role-based inbox detected — a personal decision-maker email converts much better."}
+                </p>
+              ) : null}
             </div>
 
             <div className="space-y-1.5">
@@ -953,15 +1008,48 @@ export function OutreachLeadCard({
               ) : null}
 
               {lead.status === "sent" ? (
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  disabled={isUpdatingStatus}
-                  onClick={() => void handleStatusAction("replied")}
-                >
-                  {isZh ? "标记已回复" : "Mark replied"}
-                </Button>
+                <>
+                  {(lead.followUpStage ?? 0) < 3 ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={isUpdatingStatus}
+                      onClick={handleGenerateFollowUpDraft}
+                    >
+                      {isZh
+                        ? `生成第 ${nextFollowUpStep} 次跟进草稿`
+                        : `Draft follow-up #${nextFollowUpStep}`}
+                    </Button>
+                  ) : null}
+                  {(lead.followUpStage ?? 0) < 3 ? (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      disabled={isUpdatingStatus}
+                      onClick={() =>
+                        void onPatch(lead.id, {
+                          status: "sent",
+                          followUpStage: Math.min(3, (lead.followUpStage ?? 1) + 1),
+                        })
+                      }
+                    >
+                      {isZh
+                        ? `已发第 ${nextFollowUpStep} 次跟进`
+                        : `Log follow-up #${nextFollowUpStep}`}
+                    </Button>
+                  ) : null}
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={isUpdatingStatus}
+                    onClick={() => void handleStatusAction("replied")}
+                  >
+                    {isZh ? "标记已回复" : "Mark replied"}
+                  </Button>
+                </>
               ) : null}
 
               {lead.convertedClientId ? (

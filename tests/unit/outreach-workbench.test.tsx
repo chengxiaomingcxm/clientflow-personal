@@ -13,6 +13,7 @@ const BASE_PROFILE: OutreachProfile = {
   idealClientCriteria: "Boutique digital design studios",
   emailSignature: "",
   emailLanguage: "en",
+  activeCampaign: "design_agency",
   updatedAt: "2026-12-09T06:00:00.000Z",
 };
 
@@ -37,6 +38,9 @@ function makeLead(overrides: Partial<OutreachLead>): OutreachLead {
     emailSubject: "Subject",
     emailBody: "Body",
     status: "evaluated",
+    campaignKey: "design_agency",
+    followUpStage: 0,
+    linkedinUrl: null,
     sentAt: null,
     followUpAt: null,
     notes: null,

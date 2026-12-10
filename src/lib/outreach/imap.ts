@@ -450,3 +450,181 @@ export async function searchImapSentDuplicates(
     }
   }
 }
+
+export type InboxSignalSummary = {
+  repliedEmails: string[];
+  repliedDomains: string[];
+  bouncedEmails: string[];
+  bouncedSubjects: string[];
+  scannedCount: number;
+};
+
+export type ImapInboxSyncResult =
+  | {
+      ok: true;
+      mailbox: string;
+      signals: InboxSignalSummary;
+    }
+  | {
+      ok: false;
+      code: "imap_error";
+      message: string;
+    };
+
+const BOUNCE_SENDER_PATTERN =
+  /(mailer-daemon|postmaster|mail-delivery|bounce|daemon|autoreply|no-reply@.*(mail|mx|smtp))/i;
+const BOUNCE_SUBJECT_PATTERN =
+  /(undelivered|undeliverable|delivery status notification|returned mail|failure notice|mail delivery failed|delivery failure|rejected|退信|系统退信|无法送达)/i;
+const AUTO_REPLY_SUBJECT_PATTERN =
+  /(out of office|automatic reply|auto-reply|自动回复|vacation reply|away from office)/i;
+const EMAIL_IN_TEXT_PATTERN = /\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b/g;
+
+/**
+ * 纯函数：根据收件箱邮件的发件人与主题，判断是退信（bounce）还是真人回复（reply）。
+ */
+export function classifyInboxEnvelope({
+  fromEmail,
+  subject,
+  selfEmail,
+}: {
+  fromEmail: string;
+  subject: string;
+  selfEmail?: string | null;
+}):
+  | { kind: "bounce"; extractedEmails: string[]; subject: string }
+  | { kind: "reply"; senderEmail: string; senderDomain: string }
+  | { kind: "ignore" } {
+  const cleanFrom = normalizeEmailAddress(fromEmail);
+  const cleanSelf = normalizeEmailAddress(selfEmail);
+  const cleanSubject = subject.trim();
+
+  if (!cleanFrom || (cleanSelf && cleanFrom === cleanSelf)) {
+    return { kind: "ignore" };
+  }
+
+  if (BOUNCE_SENDER_PATTERN.test(cleanFrom) || BOUNCE_SUBJECT_PATTERN.test(cleanSubject)) {
+    const matches = cleanSubject.match(EMAIL_IN_TEXT_PATTERN) ?? [];
+    const extractedEmails = Array.from(
+      new Set(
+        matches
+          .map((m) => normalizeEmailAddress(m))
+          .filter((e) => e && e !== cleanSelf && e !== cleanFrom),
+      ),
+    );
+    return { kind: "bounce", extractedEmails, subject: cleanSubject };
+  }
+
+  if (AUTO_REPLY_SUBJECT_PATTERN.test(cleanSubject)) {
+    return { kind: "ignore" };
+  }
+
+  const domain = extractEmailDomain(cleanFrom);
+  if (!domain) {
+    return { kind: "ignore" };
+  }
+
+  return { kind: "reply", senderEmail: cleanFrom, senderDomain: domain };
+}
+
+/**
+ * 以严格只读模式（`EXAMINE`）扫描 `INBOX` 最近邮件的元数据（不拉取正文），
+ * 识别客户真人回复（Reply）与系统退信（Bounce）。
+ */
+export async function syncImapInboxSignals(
+  config: ImapConfig,
+  {
+    daysBack = 30,
+    maxMessages = 200,
+  }: {
+    daysBack?: number;
+    maxMessages?: number;
+  } = {},
+): Promise<ImapInboxSyncResult> {
+  const client = createReadOnlyImapClient(config);
+
+  try {
+    await client.connect();
+    const inboxPath = "INBOX";
+    const lock = await client.getMailboxLock(inboxPath, { readOnly: true });
+
+    try {
+      const safeDays = Math.min(180, Math.max(1, daysBack));
+      const safeMax = Math.min(400, Math.max(20, maxMessages));
+      const sinceDate = new Date(Date.now() - safeDays * 86_400_000);
+
+      const searchResult = await client.search({ since: sinceDate }, { uid: true });
+      const uids = Array.isArray(searchResult) ? searchResult : [];
+
+      const repliedEmails = new Set<string>();
+      const repliedDomains = new Set<string>();
+      const bouncedEmails = new Set<string>();
+      const bouncedSubjects: string[] = [];
+      let scannedCount = 0;
+
+      if (uids.length > 0) {
+        const targetUids = uids.slice(-safeMax);
+        for await (const msg of client.fetch(
+          targetUids,
+          { uid: true, envelope: true, internalDate: true },
+          { uid: true },
+        )) {
+          scannedCount += 1;
+          const envelope = msg.envelope;
+          if (!envelope) continue;
+
+          const fromAddr = envelope.from?.[0]?.address ?? "";
+          const subject = envelope.subject ?? "";
+          const classification = classifyInboxEnvelope({
+            fromEmail: fromAddr,
+            subject,
+            selfEmail: config.user,
+          });
+
+          if (classification.kind === "bounce") {
+            for (const em of classification.extractedEmails) {
+              bouncedEmails.add(em);
+            }
+            if (classification.subject) {
+              bouncedSubjects.push(classification.subject.toLowerCase());
+            }
+          } else if (classification.kind === "reply") {
+            repliedEmails.add(classification.senderEmail);
+            if (!isFreeEmailDomain(classification.senderDomain)) {
+              repliedDomains.add(classification.senderDomain);
+            }
+          }
+        }
+      }
+
+      return {
+        ok: true,
+        mailbox: inboxPath,
+        signals: {
+          repliedEmails: Array.from(repliedEmails),
+          repliedDomains: Array.from(repliedDomains),
+          bouncedEmails: Array.from(bouncedEmails),
+          bouncedSubjects: bouncedSubjects.slice(0, 100),
+          scannedCount,
+        },
+      };
+    } finally {
+      lock.release();
+    }
+  } catch (error) {
+    return {
+      ok: false,
+      code: "imap_error",
+      message: formatImapErrorMessage(error),
+    };
+  } finally {
+    try {
+      if (!client.closedByClient && client.usable) {
+        await client.logout();
+      } else {
+        client.close();
+      }
+    } catch {
+      client.close();
+    }
+  }
+}

@@ -51,8 +51,22 @@ export type OutreachLeadSource =
 /** Outreach AI fit recommendation level. */
 export type OutreachFitVerdict = "strong_fit" | "possible_fit" | "skip";
 
+/** Outreach campaign / ICP preset key. */
+export type OutreachCampaignKey =
+  | "design_agency"
+  | "docpulse_automation"
+  | "docpulse_accounting"
+  | "docpulse_freight";
+
 /** Outreach pipeline status. */
-export type OutreachLeadStatus = "new" | "evaluated" | "sent" | "replied" | "converted" | "skipped";
+export type OutreachLeadStatus =
+  | "new"
+  | "evaluated"
+  | "sent"
+  | "replied"
+  | "bounced"
+  | "converted"
+  | "skipped";
 
 /** Outreach sent guard record source. */
 export type OutreachSentRecordSource = "imap_sent" | "foxmail_launch";
@@ -389,6 +403,7 @@ export type Database = {
           ideal_client_criteria: string | null;
           email_signature: string | null;
           email_language: "en" | "zh";
+          active_campaign: OutreachCampaignKey;
           created_at: string;
           updated_at: string;
         };
@@ -401,6 +416,7 @@ export type Database = {
           ideal_client_criteria?: string | null;
           email_signature?: string | null;
           email_language?: "en" | "zh";
+          active_campaign?: OutreachCampaignKey;
           created_at?: string;
           updated_at?: string;
         };
@@ -413,6 +429,7 @@ export type Database = {
           ideal_client_criteria?: string | null;
           email_signature?: string | null;
           email_language?: "en" | "zh";
+          active_campaign?: OutreachCampaignKey;
           created_at?: string;
           updated_at?: string;
         };
@@ -440,6 +457,9 @@ export type Database = {
           email_subject: string | null;
           email_body: string | null;
           status: OutreachLeadStatus;
+          campaign_key: OutreachCampaignKey;
+          follow_up_stage: number;
+          linkedin_url: string | null;
           sent_at: string | null;
           follow_up_at: string | null;
           notes: string | null;
@@ -468,6 +488,9 @@ export type Database = {
           email_subject?: string | null;
           email_body?: string | null;
           status?: OutreachLeadStatus;
+          campaign_key?: OutreachCampaignKey;
+          follow_up_stage?: number;
+          linkedin_url?: string | null;
           sent_at?: string | null;
           follow_up_at?: string | null;
           notes?: string | null;
@@ -496,6 +519,9 @@ export type Database = {
           email_subject?: string | null;
           email_body?: string | null;
           status?: OutreachLeadStatus;
+          campaign_key?: OutreachCampaignKey;
+          follow_up_stage?: number;
+          linkedin_url?: string | null;
           sent_at?: string | null;
           follow_up_at?: string | null;
           notes?: string | null;

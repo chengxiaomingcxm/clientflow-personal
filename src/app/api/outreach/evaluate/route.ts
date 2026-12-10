@@ -14,6 +14,9 @@ import { aiByokOverrideSchema } from "@/lib/validation/ai-intake";
 
 const evaluateSchema = z.object({
   leadId: z.string().uuid(),
+  campaignKey: z
+    .enum(["design_agency", "docpulse_automation", "docpulse_accounting", "docpulse_freight"])
+    .optional(),
   byok: aiByokOverrideSchema.optional(),
 });
 
@@ -60,14 +63,18 @@ export async function POST(request: Request) {
     ? scraped.textSummary
     : (lead.websiteSummary ?? lead.notes ?? "");
 
+  const resolvedCampaign = parsed.data.campaignKey ?? lead.campaignKey ?? profile.activeCampaign;
+
   const { evaluation, mode, model, fallbackReason } = await evaluateOutreachLead({
     companyName: lead.companyName,
     websiteUrl: lead.websiteUrl,
     websiteSummary,
     discoveredEmails,
     existingEmail: lead.contactEmail,
+    contactName: lead.contactName,
     location: lead.location,
     teamSize: lead.teamSize,
+    campaignKey: resolvedCampaign,
     profile,
     aiByokOverride: parsed.data.byok ?? null,
   });
@@ -85,6 +92,7 @@ export async function POST(request: Request) {
       : lead.status;
 
   const updated = await updateOutreachLead(current.user.id, lead.id, {
+    campaign_key: resolvedCampaign,
     discovered_emails: discoveredEmails,
     contact_email: chosenEmail,
     location: resolvedLocation,

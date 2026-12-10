@@ -20,6 +20,9 @@ const profileSchema = z.object({
   idealClientCriteria: z.string().trim().max(800).default(""),
   emailSignature: z.string().trim().max(600).default(""),
   emailLanguage: z.enum(["en", "zh"]).default("en"),
+  activeCampaign: z
+    .enum(["design_agency", "docpulse_automation", "docpulse_accounting", "docpulse_freight"])
+    .default("docpulse_automation"),
 });
 
 export async function GET() {

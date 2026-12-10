@@ -6,12 +6,19 @@ import { isOutreachEnabledServer } from "@/lib/outreach/feature";
 import {
   imapByokOverrideSchema,
   resolveImapConfig,
+  syncImapInboxSignals,
   syncImapSentRecords,
 } from "@/lib/outreach/imap";
-import { listOutreachSentRecords, upsertOutreachSentRecords } from "@/lib/outreach/queries";
+import {
+  applyInboxSignalsToSentLeads,
+  listOutreachLeads,
+  listOutreachSentRecords,
+  upsertOutreachSentRecords,
+} from "@/lib/outreach/queries";
 
 const syncSchema = z.object({
   daysBack: z.number().int().min(1).max(730).default(180),
+  syncInbox: z.boolean().default(true),
   imapByok: imapByokOverrideSchema.optional(),
 });
 
@@ -69,11 +76,40 @@ export async function POST(request: Request) {
 
   const allRecords = await listOutreachSentRecords(current.user.id, 1000);
 
+  let repliedLeadIds: string[] = [];
+  let bouncedLeadIds: string[] = [];
+  let inboxScannedCount = 0;
+  let inboxError: string | null = null;
+  let updatedLeads: Awaited<ReturnType<typeof listOutreachLeads>> | null = null;
+
+  if (parsed.data.syncInbox) {
+    const inboxRes = await syncImapInboxSignals(config, {
+      daysBack: Math.min(parsed.data.daysBack, 45),
+      maxMessages: 200,
+    });
+    if (inboxRes.ok) {
+      inboxScannedCount = inboxRes.signals.scannedCount;
+      const applied = await applyInboxSignalsToSentLeads(current.user.id, inboxRes.signals);
+      repliedLeadIds = applied.repliedLeadIds;
+      bouncedLeadIds = applied.bouncedLeadIds;
+      if (repliedLeadIds.length > 0 || bouncedLeadIds.length > 0) {
+        updatedLeads = await listOutreachLeads(current.user.id);
+      }
+    } else {
+      inboxError = inboxRes.message;
+    }
+  }
+
   return NextResponse.json({
     ok: true,
     mailbox: syncResult.mailbox,
     fetchedCount: syncResult.fetchedCount,
     syncedCount: saved.upsertedCount,
     records: allRecords.ok ? allRecords.records : saved.records,
+    inboxScannedCount,
+    repliedCount: repliedLeadIds.length,
+    bouncedCount: bouncedLeadIds.length,
+    inboxError,
+    ...(updatedLeads && updatedLeads.ok ? { leads: updatedLeads.leads } : {}),
   });
 }

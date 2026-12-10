@@ -21,7 +21,21 @@ const patchLeadSchema = z.object({
   emailSubject: z.string().trim().max(200).optional(),
   emailBody: z.string().trim().max(3000).optional(),
   location: z.string().trim().max(160).optional(),
-  status: z.enum(["new", "evaluated", "sent", "replied", "converted", "skipped"]).optional(),
+  status: z
+    .enum(["new", "evaluated", "sent", "replied", "bounced", "converted", "skipped"])
+    .optional(),
+  campaignKey: z
+    .enum(["design_agency", "docpulse_automation", "docpulse_accounting", "docpulse_freight"])
+    .optional(),
+  followUpStage: z.number().int().min(0).max(3).optional(),
+  linkedinUrl: z
+    .string()
+    .trim()
+    .max(300)
+    .refine((val) => !val || /^https?:\/\//i.test(val), {
+      error: "LinkedIn URL must start with http:// or https://",
+    })
+    .optional(),
   notes: z.string().trim().max(2000).optional(),
   followUpAt: z
     .string()
@@ -84,13 +98,28 @@ export async function PATCH(request: Request, context: { params: Promise<{ leadI
   if (parsed.data.followUpAt !== undefined) {
     patch.follow_up_at = parsed.data.followUpAt || null;
   }
+  if (parsed.data.campaignKey !== undefined) {
+    patch.campaign_key = parsed.data.campaignKey;
+  }
+  if (parsed.data.followUpStage !== undefined) {
+    patch.follow_up_stage = parsed.data.followUpStage;
+  }
+  if (parsed.data.linkedinUrl !== undefined) {
+    patch.linkedin_url = parsed.data.linkedinUrl || null;
+  }
   if (parsed.data.status !== undefined) {
     patch.status = parsed.data.status;
     if (parsed.data.status === "sent") {
       const now = new Date();
       patch.sent_at = now.toISOString();
+      if (parsed.data.followUpStage === undefined) {
+        patch.follow_up_stage = 1;
+      }
       if (parsed.data.followUpAt === undefined) {
-        const followUp = new Date(now.getTime() + 5 * 24 * 60 * 60 * 1000);
+        // 默认 3 天后进入「待跟进」队列（B2B 冷外联黄金跟进窗口）
+        const nextStage = patch.follow_up_stage ?? 1;
+        const daysDelay = nextStage >= 2 ? 4 : 3;
+        const followUp = new Date(now.getTime() + daysDelay * 24 * 60 * 60 * 1000);
         patch.follow_up_at = followUp.toISOString().slice(0, 10);
       }
     }

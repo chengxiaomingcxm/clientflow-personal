@@ -10,12 +10,14 @@ import {
   type OutreachSentRecord,
   type SkippedAlreadySentLead,
 } from "@/lib/outreach/duplicate-guard";
+import { normalizeCampaignKey } from "@/lib/outreach/campaigns";
 import type { OutreachProfileInput } from "@/lib/outreach/heuristic";
-import type { NewOutreachSentRecordInput } from "@/lib/outreach/imap";
+import type { InboxSignalSummary, NewOutreachSentRecordInput } from "@/lib/outreach/imap";
 import type { ParsedLeadInput } from "@/lib/outreach/parsers";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import type {
   Database,
+  OutreachCampaignKey,
   OutreachFitVerdict,
   OutreachLeadSource,
   OutreachLeadStatus,
@@ -36,6 +38,7 @@ type OutreachSentRecordDbRow = Omit<
 >;
 
 export type OutreachProfile = OutreachProfileInput & {
+  activeCampaign: OutreachCampaignKey;
   updatedAt: string | null;
 };
 
@@ -59,6 +62,9 @@ export type OutreachLead = {
   emailSubject: string | null;
   emailBody: string | null;
   status: OutreachLeadStatus;
+  campaignKey: OutreachCampaignKey;
+  followUpStage: number;
+  linkedinUrl: string | null;
   sentAt: string | null;
   followUpAt: string | null;
   notes: string | null;
@@ -68,7 +74,7 @@ export type OutreachLead = {
 };
 
 const PROFILE_COLUMNS =
-  "sender_name, headline, skills, portfolio_url, ideal_client_criteria, email_signature, email_language, updated_at";
+  "sender_name, headline, skills, portfolio_url, ideal_client_criteria, email_signature, email_language, active_campaign, updated_at";
 
 const LEAD_COLUMNS = [
   "id",
@@ -90,6 +96,9 @@ const LEAD_COLUMNS = [
   "email_subject",
   "email_body",
   "status",
+  "campaign_key",
+  "follow_up_stage",
+  "linkedin_url",
   "sent_at",
   "follow_up_at",
   "notes",
@@ -107,6 +116,7 @@ export const DEFAULT_OUTREACH_PROFILE: OutreachProfile = {
     "Boutique digital design, branding, and UI/UX agencies (2-30 people) without a large in-house engineering team.",
   emailSignature: "",
   emailLanguage: "en",
+  activeCampaign: "docpulse_automation",
   updatedAt: null,
 };
 
@@ -121,6 +131,7 @@ function mapProfileRow(row: OutreachProfileDbRow | null): OutreachProfile {
     idealClientCriteria: row.ideal_client_criteria ?? DEFAULT_OUTREACH_PROFILE.idealClientCriteria,
     emailSignature: row.email_signature ?? "",
     emailLanguage: row.email_language === "zh" ? "zh" : "en",
+    activeCampaign: normalizeCampaignKey(row.active_campaign),
     updatedAt: row.updated_at,
   };
 }
@@ -146,6 +157,9 @@ function mapLeadRow(row: OutreachLeadDbRow): OutreachLead {
     emailSubject: row.email_subject,
     emailBody: row.email_body,
     status: row.status,
+    campaignKey: normalizeCampaignKey(row.campaign_key),
+    followUpStage: typeof row.follow_up_stage === "number" ? row.follow_up_stage : 0,
+    linkedinUrl: row.linkedin_url ?? null,
     sentAt: row.sent_at,
     followUpAt: row.follow_up_at,
     notes: row.notes,
@@ -192,6 +206,7 @@ export async function upsertOutreachProfile(
           ideal_client_criteria: input.idealClientCriteria.trim() || null,
           email_signature: input.emailSignature.trim() || null,
           email_language: input.emailLanguage,
+          active_campaign: normalizeCampaignKey(input.activeCampaign),
         },
         { onConflict: "user_id" },
       )
@@ -256,6 +271,7 @@ export async function getOutreachLeadById(
 export async function insertOutreachLeads(
   userId: string,
   leads: ParsedLeadInput[],
+  options?: { campaignKey?: OutreachCampaignKey },
 ): Promise<
   | {
       ok: true;
@@ -309,6 +325,7 @@ export async function insertOutreachLeads(
       };
     }
 
+    const campaignKey = normalizeCampaignKey(options?.campaignKey);
     const rows: Database["public"]["Tables"]["outreach_leads"]["Insert"][] = remaining.map(
       (lead) => ({
         user_id: userId,
@@ -322,6 +339,7 @@ export async function insertOutreachLeads(
         contact_name: lead.contactName ?? null,
         contact_email: lead.contactEmail ?? null,
         notes: lead.notes ?? null,
+        campaign_key: campaignKey,
       }),
     );
 
@@ -710,5 +728,95 @@ export async function findDatabaseDuplicateMatches(
     return mergeAndSortDuplicateMatches(matches);
   } catch {
     return [];
+  }
+}
+
+/**
+ * 将 IMAP INBOX 扫描出的回复（reply）与退信（bounce）信号自动回写到 `status = 'sent'` 的外联线索。
+ */
+export async function applyInboxSignalsToSentLeads(
+  userId: string,
+  signals: InboxSignalSummary,
+): Promise<{ repliedLeadIds: string[]; bouncedLeadIds: string[] }> {
+  const repliedEmailSet = new Set(signals.repliedEmails.map((e) => normalizeEmailAddress(e)));
+  const repliedDomainSet = new Set(signals.repliedDomains.map((d) => d.trim().toLowerCase()));
+  const bouncedEmailSet = new Set(signals.bouncedEmails.map((e) => normalizeEmailAddress(e)));
+  const bouncedSubjects = signals.bouncedSubjects;
+
+  if (
+    repliedEmailSet.size === 0 &&
+    repliedDomainSet.size === 0 &&
+    bouncedEmailSet.size === 0 &&
+    bouncedSubjects.length === 0
+  ) {
+    return { repliedLeadIds: [], bouncedLeadIds: [] };
+  }
+
+  try {
+    const supabase = await createServerSupabaseClient();
+    const { data: sentLeads, error } = await supabase
+      .from("outreach_leads")
+      .select("id, contact_email, normalized_domain, email_subject")
+      .eq("user_id", userId)
+      .eq("status", "sent")
+      .returns<
+        Array<{
+          id: string;
+          contact_email: string | null;
+          normalized_domain: string;
+          email_subject: string | null;
+        }>
+      >();
+
+    if (error || !sentLeads || sentLeads.length === 0) {
+      return { repliedLeadIds: [], bouncedLeadIds: [] };
+    }
+
+    const repliedIds: string[] = [];
+    const bouncedIds: string[] = [];
+
+    for (const lead of sentLeads) {
+      const leadEmail = normalizeEmailAddress(lead.contact_email);
+      const leadDomain = lead.normalized_domain.trim().toLowerCase().replace(/^www\./, "");
+      const leadSubjectLower = (lead.email_subject ?? "").trim().toLowerCase();
+
+      const isReplied =
+        (leadEmail && repliedEmailSet.has(leadEmail)) ||
+        (leadDomain && !isFreeEmailDomain(leadDomain) && repliedDomainSet.has(leadDomain));
+
+      if (isReplied) {
+        repliedIds.push(lead.id);
+        continue;
+      }
+
+      const isBounced =
+        (leadEmail && bouncedEmailSet.has(leadEmail)) ||
+        (leadSubjectLower.length >= 12 &&
+          bouncedSubjects.some((subj) => subj.includes(leadSubjectLower)));
+
+      if (isBounced) {
+        bouncedIds.push(lead.id);
+      }
+    }
+
+    if (repliedIds.length > 0) {
+      await supabase
+        .from("outreach_leads")
+        .update({ status: "replied" })
+        .eq("user_id", userId)
+        .in("id", repliedIds);
+    }
+
+    if (bouncedIds.length > 0) {
+      await supabase
+        .from("outreach_leads")
+        .update({ status: "bounced" })
+        .eq("user_id", userId)
+        .in("id", bouncedIds);
+    }
+
+    return { repliedLeadIds: repliedIds, bouncedLeadIds: bouncedIds };
+  } catch {
+    return { repliedLeadIds: [], bouncedLeadIds: [] };
   }
 }

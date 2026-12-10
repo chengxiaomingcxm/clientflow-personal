@@ -34,22 +34,30 @@ const structuredLeadSchema = z.object({
   notes: z.string().trim().max(1000).optional(),
 });
 
+const campaignKeyField = z
+  .enum(["design_agency", "docpulse_automation", "docpulse_accounting", "docpulse_freight"])
+  .optional();
+
 const importRequestSchema = z.discriminatedUnion("mode", [
   z.object({
     mode: z.literal("urls"),
     text: z.string().trim().min(1).max(50_000),
+    campaignKey: campaignKeyField,
   }),
   z.object({
     mode: z.literal("csv"),
     csv: z.string().trim().min(1).max(250_000),
+    campaignKey: campaignKeyField,
   }),
   z.object({
     mode: z.literal("bookmarklet"),
     encoded: z.string().trim().min(1).max(100_000),
+    campaignKey: campaignKeyField,
   }),
   z.object({
     mode: z.literal("items"),
     items: z.array(structuredLeadSchema).min(1).max(MAX_OUTREACH_BATCH_SIZE),
+    campaignKey: campaignKeyField,
   }),
 ]);
 
@@ -153,7 +161,9 @@ export async function POST(request: Request) {
     }
   }
 
-  const result = await insertOutreachLeads(current.user.id, leadsToInsert);
+  const result = await insertOutreachLeads(current.user.id, leadsToInsert, {
+    campaignKey: parsed.data.campaignKey,
+  });
   if (!result.ok) {
     return NextResponse.json({ error: result.message }, { status: 500 });
   }

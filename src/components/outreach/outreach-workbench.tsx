@@ -31,24 +31,52 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { buildClutchBookmarkletCode } from "@/lib/outreach/bookmarklet";
+import {
+  getCampaignConfig,
+  isLeadFollowUpDue,
+  normalizeCampaignKey,
+  OUTREACH_CAMPAIGN_KEYS,
+  OUTREACH_CAMPAIGNS,
+} from "@/lib/outreach/campaigns";
 import type { DiscoveryProvider, DiscoveryProviderStatus } from "@/lib/outreach/discovery";
 import type { OutreachSentRecord, SkippedAlreadySentLead } from "@/lib/outreach/duplicate-guard";
 import type { OutreachLead, OutreachProfile } from "@/lib/outreach/queries";
 import { getSendTimeRecommendation } from "@/lib/outreach/timezone";
 import { cn } from "@/lib/utils";
-import type { OutreachLeadStatus } from "@/types/database";
+import type { OutreachCampaignKey, OutreachLeadStatus } from "@/types/database";
 
 type AcquisitionTab = "discover" | "import" | "bookmarklet";
-type ActiveFilterStatus = "pending" | "has_email" | "high_fit" | "send_now" | "new" | "evaluated";
-type ProcessedFilterStatus = "processed" | "sent" | "replied" | "converted" | "skipped" | "all";
+type ActiveFilterStatus =
+  | "pending"
+  | "follow_up_due"
+  | "has_email"
+  | "high_fit"
+  | "send_now"
+  | "new"
+  | "evaluated";
+type ProcessedFilterStatus =
+  | "processed"
+  | "sent"
+  | "replied"
+  | "bounced"
+  | "converted"
+  | "skipped"
+  | "all";
 type FilterStatus = ActiveFilterStatus | ProcessedFilterStatus;
 
-const PROCESSED_STATUSES = new Set<OutreachLeadStatus>(["sent", "replied", "converted", "skipped"]);
+const PROCESSED_STATUSES = new Set<OutreachLeadStatus>([
+  "sent",
+  "replied",
+  "bounced",
+  "converted",
+  "skipped",
+]);
 
 const PROCESSED_FILTER_SET = new Set<FilterStatus>([
   "processed",
   "sent",
   "replied",
+  "bounced",
   "converted",
   "skipped",
   "all",
@@ -68,30 +96,14 @@ function getLeadStatusLabel(status: OutreachLeadStatus, isZh: boolean): string {
       return isZh ? "已发送" : "Sent";
     case "replied":
       return isZh ? "已回复" : "Replied";
+    case "bounced":
+      return isZh ? "已退信" : "Bounced";
     case "converted":
       return isZh ? "已转客户" : "Converted";
     case "skipped":
       return isZh ? "已跳过" : "Skipped";
   }
 }
-
-const DISCOVERY_PRESETS = [
-  {
-    labelZh: "海外数字设计工作室",
-    labelEn: "Digital Design Studios",
-    query: "digital design agency studio",
-  },
-  {
-    labelZh: "品牌与 UI/UX 机构",
-    labelEn: "Branding & UI/UX",
-    query: "branding UI UX design studio",
-  },
-  {
-    labelZh: "Webflow / Framer 工作室",
-    labelEn: "Webflow & Framer Studios",
-    query: "Webflow Framer design agency",
-  },
-];
 
 const DEFAULT_ORIGIN = "https://clientflow.chengxiaoming.dev";
 
@@ -201,6 +213,10 @@ export function OutreachWorkbench({
   const [leads, setLeads] = useState<OutreachLead[]>(initialLeads);
   const [sentRecords, setSentRecords] = useState<OutreachSentRecord[]>(initialSentRecords);
   const [profile, setProfile] = useState<OutreachProfile>(initialProfile);
+  const [activeCampaign, setActiveCampaign] = useState<OutreachCampaignKey>(
+    normalizeCampaignKey(initialProfile.activeCampaign),
+  );
+  const activeCampaignConfig = useMemo(() => getCampaignConfig(activeCampaign), [activeCampaign]);
   const [showProfilePanel, setShowProfilePanel] = useState(!initialProfile.senderName);
   const [isSavingProfile, setIsSavingProfile] = useState(false);
 
@@ -219,7 +235,10 @@ export function OutreachWorkbench({
           ? "google_places"
           : "serper",
   );
-  const [discoveryQuery, setDiscoveryQuery] = useState("digital design agency studio");
+  const [discoveryQuery, setDiscoveryQuery] = useState(
+    getCampaignConfig(initialProfile.activeCampaign).discoveryPresets[0]?.query ??
+      "digital design agency studio",
+  );
   const [discoveryLocation, setDiscoveryLocation] = useState("London");
   const [discoveryLimit, setDiscoveryLimit] = useState(15);
   const [discoveryApiKey, setDiscoveryApiKey] = useState("");
@@ -271,15 +290,23 @@ export function OutreachWorkbench({
     [bookmarkletCode],
   );
 
+  const todayIsoDate = useMemo(
+    () => (nowMs !== null ? new Date(nowMs).toISOString().slice(0, 10) : ""),
+    [nowMs],
+  );
+
   const statusCounts = useMemo(() => {
     let pending = 0;
     let processed = 0;
+    let followUpDue = 0;
     let hasEmail = 0;
     let highFit = 0;
     let newCount = 0;
     let evaluated = 0;
     let sent = 0;
+    let sentToday = 0;
     let replied = 0;
+    let bounced = 0;
     let converted = 0;
     let skipped = 0;
 
@@ -293,10 +320,19 @@ export function OutreachWorkbench({
         if (lead.fitVerdict === "strong_fit") highFit += 1;
       }
 
+      if (todayIsoDate && isLeadFollowUpDue(lead, todayIsoDate)) {
+        followUpDue += 1;
+      }
+
       if (lead.status === "new") newCount += 1;
       else if (lead.status === "evaluated") evaluated += 1;
-      else if (lead.status === "sent") sent += 1;
-      else if (lead.status === "replied") replied += 1;
+      else if (lead.status === "sent") {
+        sent += 1;
+        if (todayIsoDate && lead.sentAt && lead.sentAt.slice(0, 10) === todayIsoDate) {
+          sentToday += 1;
+        }
+      } else if (lead.status === "replied") replied += 1;
+      else if (lead.status === "bounced") bounced += 1;
       else if (lead.status === "converted") converted += 1;
       else if (lead.status === "skipped") skipped += 1;
     }
@@ -305,24 +341,30 @@ export function OutreachWorkbench({
       total: leads.length,
       pending,
       processed,
+      followUpDue,
       hasEmail,
       highFit,
       newCount,
       evaluated,
       sent,
+      sentToday,
       replied,
+      bounced,
       converted,
       skipped,
     };
-  }, [leads]);
+  }, [leads, todayIsoDate]);
 
   const metrics = useMemo(() => {
     return {
       total: statusCounts.total,
       pending: statusCounts.pending,
       processed: statusCounts.processed,
+      followUpDue: statusCounts.followUpDue,
       strongFit: statusCounts.highFit,
       sent: statusCounts.sent,
+      sentToday: statusCounts.sentToday,
+      bounced: statusCounts.bounced,
       converted: statusCounts.replied + statusCounts.converted,
     };
   }, [statusCounts]);
@@ -366,6 +408,8 @@ export function OutreachWorkbench({
       const processed = isProcessedLeadStatus(lead.status);
       if (statusFilter === "pending") {
         if (processed) return false;
+      } else if (statusFilter === "follow_up_due") {
+        if (!todayIsoDate || !isLeadFollowUpDue(lead, todayIsoDate)) return false;
       } else if (statusFilter === "has_email") {
         if (processed || !lead.contactEmail?.trim()) return false;
       } else if (statusFilter === "high_fit") {
@@ -380,7 +424,7 @@ export function OutreachWorkbench({
 
       return matchesSearchQuery(lead, q);
     });
-  }, [leads, matchesSearchQuery, searchQuery, sendNowIds, statusFilter]);
+  }, [leads, matchesSearchQuery, searchQuery, sendNowIds, statusFilter, todayIsoDate]);
 
   const hiddenSearchMatchCount = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -397,6 +441,31 @@ export function OutreachWorkbench({
     [leads],
   );
 
+  async function handleSwitchCampaign(nextCampaign: OutreachCampaignKey) {
+    setActiveCampaign(nextCampaign);
+    const nextConfig = getCampaignConfig(nextCampaign);
+    if (nextConfig.discoveryPresets[0]?.query) {
+      setDiscoveryQuery(nextConfig.discoveryPresets[0].query);
+    }
+    const nextProfile: OutreachProfile = { ...profile, activeCampaign: nextCampaign };
+    setProfile(nextProfile);
+    setNotice({
+      variant: "default",
+      text: isZh
+        ? `已切换至「${nextConfig.labelZh}」战役：采集信号词、AI 评估打分规则与开发信角度已同步更新。`
+        : `Switched to "${nextConfig.labelEn}" campaign: discovery presets, AI rubric, and outreach angle updated.`,
+    });
+    try {
+      await fetch("/api/outreach/profile", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(nextProfile),
+      });
+    } catch {
+      // 本地状态已切换，服务端同步失败不阻断操作
+    }
+  }
+
   async function handleSaveProfile(e: React.FormEvent) {
     e.preventDefault();
     setIsSavingProfile(true);
@@ -405,7 +474,7 @@ export function OutreachWorkbench({
       const response = await fetch("/api/outreach/profile", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(profile),
+        body: JSON.stringify({ ...profile, activeCampaign }),
       });
       const data = (await response.json()) as {
         ok?: boolean;
@@ -451,6 +520,7 @@ export function OutreachWorkbench({
           query: discoveryQuery,
           location: discoveryLocation,
           maxResults: discoveryLimit,
+          campaignKey: activeCampaign,
           ...(discoveryApiKey.trim() ? { apiKeyOverride: discoveryApiKey.trim() } : {}),
         }),
       });
@@ -528,7 +598,7 @@ export function OutreachWorkbench({
       const response = await fetch("/api/outreach/leads", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ ...payload, campaignKey: activeCampaign }),
       });
       const data = (await response.json()) as {
         ok?: boolean;
@@ -630,7 +700,7 @@ export function OutreachWorkbench({
       const response = await fetch("/api/outreach/evaluate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ leadId, ...(byok ? { byok } : {}) }),
+        body: JSON.stringify({ leadId, campaignKey: activeCampaign, ...(byok ? { byok } : {}) }),
       });
       const data = (await response.json()) as {
         ok?: boolean;
@@ -748,6 +818,7 @@ export function OutreachWorkbench({
       emailBody?: string;
       location?: string;
       status?: OutreachLeadStatus;
+      followUpStage?: number;
       notes?: string;
     },
   ) {
@@ -860,7 +931,7 @@ export function OutreachWorkbench({
       const response = await fetch("/api/outreach/imap/sync", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ daysBack: 180, ...(imapByok ? { imapByok } : {}) }),
+        body: JSON.stringify({ daysBack: 180, syncInbox: true, ...(imapByok ? { imapByok } : {}) }),
       });
       const data = (await response.json()) as {
         ok?: boolean;
@@ -868,6 +939,9 @@ export function OutreachWorkbench({
         fetchedCount?: number;
         syncedCount?: number;
         records?: OutreachSentRecord[];
+        repliedCount?: number;
+        bouncedCount?: number;
+        leads?: OutreachLead[];
         error?: string;
       };
 
@@ -882,12 +956,24 @@ export function OutreachWorkbench({
       if (data.records) {
         setSentRecords(data.records);
       }
+      if (data.leads) {
+        setLeads(data.leads);
+      }
+
+      const inboxSummaryZh =
+        (data.repliedCount ?? 0) > 0 || (data.bouncedCount ?? 0) > 0
+          ? `；收件箱自动识别回复 ${data.repliedCount ?? 0} 条、退信 ${data.bouncedCount ?? 0} 条`
+          : "；已扫描收件箱回复/退信信号";
+      const inboxSummaryEn =
+        (data.repliedCount ?? 0) > 0 || (data.bouncedCount ?? 0) > 0
+          ? `; INBOX auto-marked ${data.repliedCount ?? 0} replied, ${data.bouncedCount ?? 0} bounced`
+          : "; INBOX checked for replies/bounces";
 
       setNotice({
         variant: "default",
         text: isZh
-          ? `已从邮箱「${data.mailbox ?? "Sent"}」只读扫描 ${data.fetchedCount ?? 0} 封已发送邮件，成功同步 ${data.syncedCount ?? 0} 条发信防重记录。`
-          : `Synced ${data.syncedCount ?? 0} recipient records from read-only folder "${data.mailbox ?? "Sent"}" (${data.fetchedCount ?? 0} messages scanned).`,
+          ? `已从邮箱「${data.mailbox ?? "Sent"}」只读扫描 ${data.fetchedCount ?? 0} 封已发送邮件，成功同步 ${data.syncedCount ?? 0} 条发信防重记录${inboxSummaryZh}。`
+          : `Synced ${data.syncedCount ?? 0} recipient records from read-only folder "${data.mailbox ?? "Sent"}" (${data.fetchedCount ?? 0} messages scanned)${inboxSummaryEn}.`,
       });
     } catch {
       setNotice({
@@ -1059,6 +1145,39 @@ export function OutreachWorkbench({
         </Alert>
       ) : null}
 
+      {/* 顶部多战役 / ICP 切换器 */}
+      <Card>
+        <CardContent className="space-y-3 py-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="space-y-0.5">
+              <p className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                {isZh ? "当前外联战役 / ICP 模板" : "Active Outreach Campaign / ICP"}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {isZh ? activeCampaignConfig.descriptionZh : activeCampaignConfig.descriptionEn}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {OUTREACH_CAMPAIGN_KEYS.map((key) => {
+              const cfg = OUTREACH_CAMPAIGNS[key];
+              const isActive = key === activeCampaign;
+              return (
+                <Button
+                  key={key}
+                  type="button"
+                  size="sm"
+                  variant={isActive ? "default" : "outline"}
+                  onClick={() => void handleSwitchCampaign(key)}
+                >
+                  {isZh ? cfg.labelZh : cfg.labelEn}
+                </Button>
+              );
+            })}
+          </div>
+        </CardContent>
+      </Card>
+
       {/* 顶部统计指标 */}
       <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
@@ -1076,8 +1195,23 @@ export function OutreachWorkbench({
           label={isZh ? "待处理高匹配" : "Pending strong fit"}
           value={metrics.strongFit}
           tone="text-emerald-600 dark:text-emerald-400"
+          hint={
+            metrics.followUpDue > 0
+              ? isZh
+                ? `今日到期跟进 ${metrics.followUpDue} 条`
+                : `${metrics.followUpDue} follow-ups due today`
+              : undefined
+          }
         />
-        <StatCard label={isZh ? "已发送邮件" : "Emails sent"} value={metrics.sent} />
+        <StatCard
+          label={isZh ? "已发送邮件" : "Emails sent"}
+          value={metrics.sent}
+          hint={
+            isZh
+              ? `今日已发 ${metrics.sentToday} / 建议单日 ≤ 25${metrics.bounced > 0 ? ` · 退信 ${metrics.bounced}` : ""}`
+              : `${metrics.sentToday} sent today (cap ≤ 25/day)${metrics.bounced > 0 ? ` · ${metrics.bounced} bounced` : ""}`
+          }
+        />
         <StatCard
           label={isZh ? "已回复 / 转客户" : "Replied / Converted"}
           value={metrics.converted}
@@ -1261,7 +1395,7 @@ export function OutreachWorkbench({
           {activeTab === "discover" ? (
             <form onSubmit={(e) => void handleDiscover(e)} className="space-y-4">
               <div className="flex flex-wrap gap-2">
-                {DISCOVERY_PRESETS.map((preset) => (
+                {activeCampaignConfig.discoveryPresets.map((preset) => (
                   <Button
                     key={preset.query}
                     type="button"
@@ -1746,6 +1880,11 @@ export function OutreachWorkbench({
                     en: `Pending (${statusCounts.pending})`,
                   },
                   {
+                    id: "follow_up_due",
+                    zh: `待跟进 (${statusCounts.followUpDue})`,
+                    en: `Follow-up due (${statusCounts.followUpDue})`,
+                  },
+                  {
                     id: "has_email",
                     zh: `已有邮箱 (${statusCounts.hasEmail})`,
                     en: `Has email (${statusCounts.hasEmail})`,
@@ -1856,6 +1995,11 @@ export function OutreachWorkbench({
                     en: `Replied (${statusCounts.replied})`,
                   },
                   {
+                    id: "bounced",
+                    zh: `已退信 (${statusCounts.bounced})`,
+                    en: `Bounced (${statusCounts.bounced})`,
+                  },
+                  {
                     id: "converted",
                     zh: `已转客户 (${statusCounts.converted})`,
                     en: `Converted (${statusCounts.converted})`,
@@ -1958,6 +2102,8 @@ export function OutreachWorkbench({
                 sentRecords={sentRecords}
                 nowMs={nowMs}
                 userTimeZone={userTimeZone}
+                emailLanguage={profile.emailLanguage}
+                emailSignature={profile.emailSignature}
                 isEvaluating={evaluatingIds.has(lead.id)}
                 onEvaluate={async (leadId) => {
                   await evaluateSingleLead(leadId, true);

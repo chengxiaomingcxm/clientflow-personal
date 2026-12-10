@@ -12,6 +12,9 @@ const discoverSchema = z.object({
   location: z.string().trim().max(120).optional(),
   maxResults: z.number().int().min(5).max(30).default(15),
   apiKeyOverride: z.string().trim().max(300).optional(),
+  campaignKey: z
+    .enum(["design_agency", "docpulse_automation", "docpulse_accounting", "docpulse_freight"])
+    .optional(),
 });
 
 export async function POST(request: Request) {
@@ -61,7 +64,9 @@ export async function POST(request: Request) {
     });
   }
 
-  const saved = await insertOutreachLeads(current.user.id, discovery.leads);
+  const saved = await insertOutreachLeads(current.user.id, discovery.leads, {
+    campaignKey: parsed.data.campaignKey,
+  });
   if (!saved.ok) {
     return NextResponse.json({ error: saved.message }, { status: 500 });
   }

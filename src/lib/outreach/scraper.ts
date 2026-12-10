@@ -1,5 +1,6 @@
 import "server-only";
 
+import { prioritizePersonalEmails } from "@/lib/outreach/campaigns";
 import { isPublicWebsiteUrl } from "@/lib/outreach/parsers";
 
 /**
@@ -164,13 +165,8 @@ function extractEmailsFromHtml(html: string): string[] {
     addIfCleanEmail(textMatch[0], found);
   }
 
-  // 将更像对外业务联系邮箱的排在前面
-  const preferredPrefixes = /^(hello|hi|contact|info|team|studio|newbiz|business|projects|work)@/i;
-  return Array.from(found).sort((a, b) => {
-    const aPref = preferredPrefixes.test(a) ? 0 : 1;
-    const bPref = preferredPrefixes.test(b) ? 0 : 1;
-    return aPref - bPref;
-  });
+  // 优先将个人决策人邮箱排在前面，info@/hello@/support@ 等通用邮箱排在后面
+  return prioritizePersonalEmails(Array.from(found));
 }
 
 function addIfCleanEmail(raw: string, target: Set<string>): void {
@@ -196,7 +192,9 @@ function findContactAndAboutLinks(html: string, baseUrl: string): string[] {
     try {
       const resolved = new URL(rawHref, baseUrl);
       if (resolved.hostname.toLowerCase() !== baseHost) continue;
-      if (!/(contact|about|studio|team|work-with-us)/i.test(resolved.pathname)) continue;
+      if (!/(contact|about|studio|team|leadership|services|work-with-us)/i.test(resolved.pathname)) {
+        continue;
+      }
       if (!isPublicWebsiteUrl(resolved.toString())) continue;
       links.add(resolved.toString());
       if (links.size >= 2) break;
@@ -248,6 +246,6 @@ export async function scrapePublicAgencyWebsite(websiteUrl: string): Promise<Scr
     title,
     metaDescription,
     textSummary: summaryParts.join("\n\n").slice(0, MAX_SUMMARY_CHARS),
-    emails: Array.from(emails).slice(0, 10),
+    emails: prioritizePersonalEmails(Array.from(emails)).slice(0, 10),
   };
 }
