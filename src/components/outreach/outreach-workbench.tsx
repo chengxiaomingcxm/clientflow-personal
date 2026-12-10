@@ -47,21 +47,9 @@ import type { OutreachCampaignKey, OutreachLeadStatus } from "@/types/database";
 
 type AcquisitionTab = "discover" | "import" | "bookmarklet";
 type ActiveFilterStatus =
-  | "pending"
-  | "follow_up_due"
-  | "has_email"
-  | "high_fit"
-  | "send_now"
-  | "new"
-  | "evaluated";
+  "pending" | "follow_up_due" | "has_email" | "high_fit" | "send_now" | "new" | "evaluated";
 type ProcessedFilterStatus =
-  | "processed"
-  | "sent"
-  | "replied"
-  | "bounced"
-  | "converted"
-  | "skipped"
-  | "all";
+  "processed" | "sent" | "replied" | "bounced" | "converted" | "skipped" | "all";
 type FilterStatus = ActiveFilterStatus | ProcessedFilterStatus;
 
 const PROCESSED_STATUSES = new Set<OutreachLeadStatus>([

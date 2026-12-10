@@ -263,8 +263,7 @@ export async function evaluateOutreachLead({
   let fallbackReason: string | null = activeConfig ? null : "Server AI_API_KEY is not configured.";
 
   if (activeConfig) {
-    const asyncOnly =
-      prefersAsyncCommunication(profile) || resolvedCampaign !== "design_agency";
+    const asyncOnly = prefersAsyncCommunication(profile) || resolvedCampaign !== "design_agency";
     const systemPrompt = buildSystemPrompt(resolvedCampaign);
     const userPrompt = [
       `Active Campaign: ${campaign.labelEn}`,
@@ -299,10 +298,7 @@ export async function evaluateOutreachLead({
         evaluation: {
           ...llmAttempt.data,
           suggestedContactEmail:
-            llmAttempt.data.suggestedContactEmail ||
-            existingEmail ||
-            prioritizedEmails[0] ||
-            "",
+            llmAttempt.data.suggestedContactEmail || existingEmail || prioritizedEmails[0] || "",
         },
         mode: "llm",
         model: activeConfig.model,

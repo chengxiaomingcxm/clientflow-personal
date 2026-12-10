@@ -57,13 +57,22 @@ describe("outreach campaigns, email prioritization, follow-ups & inbox signals",
 
   it("detects due follow-ups accurately and generates Re: thread follow-up drafts", () => {
     expect(
-      isLeadFollowUpDue({ status: "sent", followUpAt: "2026-12-10", followUpStage: 1 }, "2026-12-10"),
+      isLeadFollowUpDue(
+        { status: "sent", followUpAt: "2026-12-10", followUpStage: 1 },
+        "2026-12-10",
+      ),
     ).toBe(true);
     expect(
-      isLeadFollowUpDue({ status: "sent", followUpAt: "2026-12-12", followUpStage: 1 }, "2026-12-10"),
+      isLeadFollowUpDue(
+        { status: "sent", followUpAt: "2026-12-12", followUpStage: 1 },
+        "2026-12-10",
+      ),
     ).toBe(false);
     expect(
-      isLeadFollowUpDue({ status: "sent", followUpAt: "2026-12-08", followUpStage: 3 }, "2026-12-10"),
+      isLeadFollowUpDue(
+        { status: "sent", followUpAt: "2026-12-08", followUpStage: 3 },
+        "2026-12-10",
+      ),
     ).toBe(false);
 
     const draft = buildFollowUpEmailDraft({

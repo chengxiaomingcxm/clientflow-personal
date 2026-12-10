@@ -139,9 +139,7 @@ export function evaluateLeadHeuristically({
 
   if (matchedNegatives.length > 0) {
     score -= 32;
-    reasons.push(
-      `Negative ICP indicator detected (${matchedNegatives.slice(0, 3).join(", ")}).`,
-    );
+    reasons.push(`Negative ICP indicator detected (${matchedNegatives.slice(0, 3).join(", ")}).`);
   }
 
   const prioritizedEmails = prioritizePersonalEmails(discoveredEmails);
@@ -161,9 +159,7 @@ export function evaluateLeadHeuristically({
   }
 
   if (painPoints.length === 0) {
-    painPoints.push(
-      `Review ${companyName}'s website to confirm fit for ${campaign.shortLabelEn}.`,
-    );
+    painPoints.push(`Review ${companyName}'s website to confirm fit for ${campaign.shortLabelEn}.`);
   }
 
   score = Math.max(15, Math.min(95, score));

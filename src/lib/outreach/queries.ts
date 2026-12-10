@@ -777,7 +777,10 @@ export async function applyInboxSignalsToSentLeads(
 
     for (const lead of sentLeads) {
       const leadEmail = normalizeEmailAddress(lead.contact_email);
-      const leadDomain = lead.normalized_domain.trim().toLowerCase().replace(/^www\./, "");
+      const leadDomain = lead.normalized_domain
+        .trim()
+        .toLowerCase()
+        .replace(/^www\./, "");
       const leadSubjectLower = (lead.email_subject ?? "").trim().toLowerCase();
 
       const isReplied =

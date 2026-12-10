@@ -192,7 +192,9 @@ function findContactAndAboutLinks(html: string, baseUrl: string): string[] {
     try {
       const resolved = new URL(rawHref, baseUrl);
       if (resolved.hostname.toLowerCase() !== baseHost) continue;
-      if (!/(contact|about|studio|team|leadership|services|work-with-us)/i.test(resolved.pathname)) {
+      if (
+        !/(contact|about|studio|team|leadership|services|work-with-us)/i.test(resolved.pathname)
+      ) {
         continue;
       }
       if (!isPublicWebsiteUrl(resolved.toString())) continue;

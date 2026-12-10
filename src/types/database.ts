@@ -53,20 +53,11 @@ export type OutreachFitVerdict = "strong_fit" | "possible_fit" | "skip";
 
 /** Outreach campaign / ICP preset key. */
 export type OutreachCampaignKey =
-  | "design_agency"
-  | "docpulse_automation"
-  | "docpulse_accounting"
-  | "docpulse_freight";
+  "design_agency" | "docpulse_automation" | "docpulse_accounting" | "docpulse_freight";
 
 /** Outreach pipeline status. */
 export type OutreachLeadStatus =
-  | "new"
-  | "evaluated"
-  | "sent"
-  | "replied"
-  | "bounced"
-  | "converted"
-  | "skipped";
+  "new" | "evaluated" | "sent" | "replied" | "bounced" | "converted" | "skipped";
 
 /** Outreach sent guard record source. */
 export type OutreachSentRecordSource = "imap_sent" | "foxmail_launch";

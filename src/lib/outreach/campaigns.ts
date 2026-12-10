@@ -223,7 +223,8 @@ export const OUTREACH_CAMPAIGNS: Record<OutreachCampaignKey, OutreachCampaignCon
       {
         labelZh: "招聘信号：正在招报关单证录单员",
         labelEn: "Hiring Signal: Customs Doc Clerk",
-        query: 'site:linkedin.com/jobs "Customs Documentation" OR "Import Documentation" "data entry"',
+        query:
+          'site:linkedin.com/jobs "Customs Documentation" OR "Import Documentation" "data entry"',
       },
     ],
     signalKeywords: [
