@@ -7,6 +7,7 @@ import {
   Copy,
   ExternalLink,
   Mail,
+  MessageSquarePlus,
   Send,
   ShieldAlert,
   Sparkles,
@@ -24,8 +25,12 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {
   buildFollowUpEmailDraft,
+  buildLinkedInConnectNote,
+  buildLinkedInSearchUrl,
   getCampaignConfig,
+  hasLinkedInConnectSent,
   isRoleBasedEmail,
+  markLinkedInConnectInNotes,
 } from "@/lib/outreach/campaigns";
 import {
   findLocalSentRecordMatches,
@@ -87,6 +92,8 @@ export function OutreachLeadCard({
   userTimeZone,
   emailLanguage = "en",
   emailSignature = "",
+  forceExpanded = false,
+  highlightLinkedIn = false,
   isEvaluating,
   onEvaluate,
   onPatch,
@@ -102,6 +109,8 @@ export function OutreachLeadCard({
   userTimeZone: string | null;
   emailLanguage?: "en" | "zh";
   emailSignature?: string;
+  forceExpanded?: boolean;
+  highlightLinkedIn?: boolean;
   isEvaluating: boolean;
   onEvaluate: (leadId: string) => Promise<void>;
   onPatch: (
@@ -157,6 +166,23 @@ export function OutreachLeadCard({
   const [copiedId, setCopiedId] = useState(false);
   const [copiedBodyOnly, setCopiedBodyOnly] = useState(false);
   const [copiedSchedule, setCopiedSchedule] = useState(false);
+  const [copiedLinkedInNote, setCopiedLinkedInNote] = useState(false);
+  const [showLinkedInBox, setShowLinkedInBox] = useState(
+    highlightLinkedIn || lead.status === "sent",
+  );
+  const isExpanded = forceExpanded || expanded;
+  const linkedInAlreadySent = useMemo(() => hasLinkedInConnectSent(lead.notes), [lead.notes]);
+  const linkedInNote = useMemo(
+    () =>
+      buildLinkedInConnectNote({
+        companyName: lead.companyName,
+        contactName: lead.contactName,
+        campaignKey: lead.campaignKey,
+        emailLanguage,
+      }),
+    [emailLanguage, lead.campaignKey, lead.companyName, lead.contactName],
+  );
+  const linkedInSearchUrl = useMemo(() => buildLinkedInSearchUrl(lead), [lead]);
 
   // 当服务端 AI 评估回写新内容时同步到本地编辑态
   const [syncedUpdatedAt, setSyncedUpdatedAt] = useState(lead.updatedAt);
@@ -428,6 +454,45 @@ export function OutreachLeadCard({
     }
   }
 
+  async function handleCopyLinkedInNote(openLinkedIn = false) {
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(linkedInNote);
+        setCopiedLinkedInNote(true);
+        setTimeout(() => setCopiedLinkedInNote(false), 1800);
+        onNotice(
+          isZh
+            ? openLinkedIn
+              ? "已复制 <280 字 LinkedIn 附言并打开搜索页，切过去点击 Connect → Add a note 粘贴即可。"
+              : "已复制 <280 字 LinkedIn 协同附言。"
+            : openLinkedIn
+              ? "Copied LinkedIn note (<280 chars) and opened LinkedIn search."
+              : "Copied LinkedIn note (<280 chars).",
+        );
+      } catch {
+        // 忽略剪贴板权限拒绝
+      }
+    }
+    if (openLinkedIn && typeof window !== "undefined") {
+      window.open(linkedInSearchUrl, "_blank", "noopener,noreferrer");
+    }
+  }
+
+  async function handleMarkLinkedInSent() {
+    setIsUpdatingStatus(true);
+    try {
+      const todayStr =
+        nowMs !== null
+          ? new Date(nowMs).toISOString().slice(0, 10)
+          : new Date().toISOString().slice(0, 10);
+      await onPatch(lead.id, {
+        notes: markLinkedInConnectInNotes(lead.notes, todayStr),
+      });
+    } finally {
+      setIsUpdatingStatus(false);
+    }
+  }
+
   return (
     <Card size="sm" className={cn(lead.fitVerdict === "strong_fit" && "border-emerald-500/40")}>
       <CardHeader className="pb-3">
@@ -561,20 +626,90 @@ export function OutreachLeadCard({
                     : "AI Analyze"}
             </Button>
 
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => setExpanded((prev) => !prev)}
-            >
-              {expanded ? (isZh ? "收起" : "Collapse") : isZh ? "展开 / 发信" : "Open & Email"}
-            </Button>
+            {!forceExpanded ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setExpanded((prev) => !prev)}
+              >
+                {expanded ? (isZh ? "收起" : "Collapse") : isZh ? "展开 / 发信" : "Open & Email"}
+              </Button>
+            ) : null}
           </div>
         </div>
       </CardHeader>
 
-      {expanded ? (
+      {isExpanded ? (
         <CardContent className="space-y-4 border-t pt-4">
+          {highlightLinkedIn || showLinkedInBox ? (
+            <div className="space-y-2.5 rounded-lg border border-sky-200 bg-sky-50/60 p-3 text-xs dark:border-sky-900 dark:bg-sky-950/30">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-medium text-sky-950 dark:text-sky-100">
+                  <MessageSquarePlus
+                    className="size-3.5 text-sky-600 dark:text-sky-400"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {isZh
+                      ? "LinkedIn Day +1 协同附言（纯文本无链接，防风控）"
+                      : "LinkedIn Day +1 Connect Note (plain text, no links)"}
+                  </span>
+                  <span className="rounded border bg-background/80 px-1.5 py-0.5 text-[10px] text-muted-foreground tabular-nums">
+                    {linkedInNote.length}/280
+                  </span>
+                </div>
+                {linkedInAlreadySent ? (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200">
+                    <Check className="size-3" aria-hidden="true" />
+                    {isZh ? "已发 LinkedIn Connect" : "Connect sent"}
+                  </span>
+                ) : null}
+              </div>
+
+              <p className="rounded border bg-background/80 p-2.5 leading-relaxed text-foreground">
+                {linkedInNote}
+              </p>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => void handleCopyLinkedInNote(true)}
+                  className="h-7 gap-1.5 px-2.5 text-xs"
+                >
+                  <ExternalLink className="size-3" aria-hidden="true" />
+                  {isZh ? "复制附言并去 LinkedIn 搜此人" : "Copy & search on LinkedIn"}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void handleCopyLinkedInNote(false)}
+                  className="h-7 gap-1 px-2.5 text-xs"
+                >
+                  {copiedLinkedInNote ? (
+                    <Check className="size-3 text-emerald-600" aria-hidden="true" />
+                  ) : (
+                    <Copy className="size-3" aria-hidden="true" />
+                  )}
+                  {isZh ? "仅复制附言" : "Copy note"}
+                </Button>
+                {!linkedInAlreadySent ? (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={isUpdatingStatus}
+                    onClick={() => void handleMarkLinkedInSent()}
+                    className="h-7 px-2.5 text-xs"
+                  >
+                    {isZh ? "标记已发 Connect" : "Mark Connect sent"}
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
           {lead.fitSummary ? (
             <div className="space-y-2 rounded-lg border bg-muted/20 p-3 text-xs">
               <p className="font-medium text-foreground">{lead.fitSummary}</p>
@@ -697,7 +832,15 @@ export function OutreachLeadCard({
                   <span className="text-[11px] font-medium text-amber-700 dark:text-amber-300">
                     {isZh ? "未抓到邮箱" : "No email yet"}
                   </span>
-                ) : null}
+                ) : roleBasedWarning ? (
+                  <span className="rounded-full border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200">
+                    {isZh ? "通用邮箱" : "Generic"}
+                  </span>
+                ) : (
+                  <span className="rounded-full border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200">
+                    {isZh ? "个人邮箱" : "Personal"}
+                  </span>
+                )}
               </div>
               <Input
                 ref={emailInputRef}
@@ -992,6 +1135,22 @@ export function OutreachLeadCard({
               >
                 {isSavingDraft ? (isZh ? "保存中…" : "Saving…") : isZh ? "保存草稿" : "Save draft"}
               </Button>
+
+              {!highlightLinkedIn ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setShowLinkedInBox((prev) => !prev)}
+                  className="gap-1.5"
+                >
+                  <MessageSquarePlus
+                    className="size-3.5 text-sky-600 dark:text-sky-400"
+                    aria-hidden="true"
+                  />
+                  {isZh ? "LinkedIn 附言" : "LinkedIn note"}
+                </Button>
+              ) : null}
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">

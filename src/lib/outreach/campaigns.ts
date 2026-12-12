@@ -19,6 +19,13 @@ export type DiscoveryPreset = {
   query: string;
 };
 
+export type DirectorySource = {
+  name: string;
+  url: string;
+  tipZh: string;
+  tipEn: string;
+};
+
 export type OutreachCampaignConfig = {
   key: OutreachCampaignKey;
   labelZh: string;
@@ -29,6 +36,7 @@ export type OutreachCampaignConfig = {
   descriptionEn: string;
   defaultOfferUrl: string;
   defaultIdealCriteria: string;
+  directorySources: DirectorySource[];
   discoveryPresets: DiscoveryPreset[];
   /** 用于官网信号检测与离线启发式打分的正向关键词 */
   signalKeywords: string[];
@@ -54,6 +62,32 @@ export const OUTREACH_CAMPAIGNS: Record<OutreachCampaignKey, OutreachCampaignCon
     defaultOfferUrl: DOCPULSE_DEMO_URL,
     defaultIdealCriteria:
       "Small-to-mid AI workflow automation, n8n/Make/Zapier, or ERP integration agencies (2-50 people) building document/invoice pipelines for clients. Async written communication only (no live calls).",
+    directorySources: [
+      {
+        name: "n8n 官方伙伴目录",
+        url: "https://n8n.io/partners/",
+        tipZh: "精准 n8n 集成代理商与自动化工作室",
+        tipEn: "Official n8n automation agencies & studios",
+      },
+      {
+        name: "Make.com 伙伴目录",
+        url: "https://www.make.com/en/partners-directory",
+        tipZh: "按 US/UK/EU/SG 筛选后一键书签采集官网",
+        tipEn: "Filter by US/UK/EU/SG and capture agency sites",
+      },
+      {
+        name: "Zapier 认证专家",
+        url: "https://zapier.com/experts",
+        tipZh: "筛选 Accounting / Finance / Operations 标签",
+        tipEn: "Filter by Accounting, Finance, or Operations tags",
+      },
+      {
+        name: "Clutch 自动化榜单",
+        url: "https://clutch.co/agencies/digital-strategy",
+        tipZh: "搜 Workflow Automation，筛选 2–49 人团队",
+        tipEn: "Search Workflow Automation, filter 2-49 staff",
+      },
+    ],
     discoveryPresets: [
       {
         labelZh: "n8n 发票/单据自动化机构",
@@ -131,6 +165,26 @@ export const OUTREACH_CAMPAIGNS: Record<OutreachCampaignKey, OutreachCampaignCon
     defaultOfferUrl: DOCPULSE_DEMO_URL,
     defaultIdealCriteria:
       "Outsourced bookkeeping, cloud accounting, CAS, or fractional CFO firms (5-100 people) using Xero/QuickBooks/NetSuite and handling multi-line or multi-currency supplier invoices. Async email workflow preferred.",
+    directorySources: [
+      {
+        name: "Xero 官方会计师目录",
+        url: "https://www.xero.com/advisors/",
+        tipZh: "按 UK/AU/US 筛选 Gold / Platinum 云端记账所",
+        tipEn: "Filter Gold/Platinum cloud bookkeepers in UK/AU/US",
+      },
+      {
+        name: "QuickBooks ProAdvisor",
+        url: "https://quickbooks.intuit.com/find-an-accountant/",
+        tipZh: "按城市筛选 Bookkeeping / AP 外包事务所",
+        tipEn: "Search city-by-city for Bookkeeping & AP firms",
+      },
+      {
+        name: "Apollo.io 决策人库",
+        url: "https://www.apollo.io",
+        tipZh: "按域名反查 Managing Partner / Controller 个人邮箱",
+        tipEn: "Enrich domains for Partner / Controller verified emails",
+      },
+    ],
     discoveryPresets: [
       {
         labelZh: "Xero 应付账款记账事务所",
@@ -204,6 +258,32 @@ export const OUTREACH_CAMPAIGNS: Record<OutreachCampaignKey, OutreachCampaignCon
     defaultOfferUrl: DOCPULSE_DEMO_URL,
     defaultIdealCriteria:
       "Independent freight forwarders, customs brokers, and 3PL logistics companies (15-250 people) manually keying commercial invoices, packing lists, B/Ls, and AWBs into ERP/CargoWise. Async email benchmark preferred.",
+    directorySources: [
+      {
+        name: "WCAworld 独立货代联盟",
+        url: "https://www.wcaworld.com/directory",
+        tipZh: "按 LA / Rotterdam / Hamburg / Singapore 等港口筛选",
+        tipEn: "Filter independent forwarders by port city",
+      },
+      {
+        name: "美国报关行协会 NCBFAA",
+        url: "https://www.ncbfaa.org",
+        tipZh: "Member Directory 查美国持牌报关行与货代",
+        tipEn: "US licensed customs brokers & freight forwarders",
+      },
+      {
+        name: "英国货代协会 BIFA",
+        url: "https://www.bifa.org",
+        tipZh: "Member Directory 查英国国际货运与清关机构",
+        tipEn: "UK international freight & customs member directory",
+      },
+      {
+        name: "JCtrans 杰西圈",
+        url: "https://www.jctrans.com",
+        tipZh: "筛选深圳 / 上海 / 宁波跨境货代与报关操作负责人",
+        tipEn: "Cross-border forwarders in Shenzhen/Shanghai/Ningbo",
+      },
+    ],
     discoveryPresets: [
       {
         labelZh: "国际货代与报关行",
@@ -282,6 +362,26 @@ export const OUTREACH_CAMPAIGNS: Record<OutreachCampaignKey, OutreachCampaignCon
     defaultOfferUrl: "",
     defaultIdealCriteria:
       "Boutique digital design, branding, and UI/UX agencies (2-30 people) without a large in-house engineering team.",
+    directorySources: [
+      {
+        name: "Clutch 数字设计榜单",
+        url: "https://clutch.co/agencies/digital-design",
+        tipZh: "筛选 2–49 人数字设计工作室，点书签整页抓取",
+        tipEn: "Filter 2-49 person digital design studios",
+      },
+      {
+        name: "Clutch 品牌与 UI/UX",
+        url: "https://clutch.co/agencies/branding",
+        tipZh: "精品品牌工作室常有 Next.js / Web 开发溢出需求",
+        tipEn: "Boutique branding studios with dev overflow needs",
+      },
+      {
+        name: "Apollo.io 决策人库",
+        url: "https://www.apollo.io",
+        tipZh: "导入域名反查 Founder / Creative Director 个人邮箱",
+        tipEn: "Find Founder / Creative Director verified emails",
+      },
+    ],
     discoveryPresets: [
       {
         labelZh: "海外数字设计工作室",
@@ -535,4 +635,120 @@ export function buildFollowUpEmailDraft({
     subject,
     body: paragraphs.join("\n\n"),
   };
+}
+
+const LINKEDIN_SENT_MARKER_REGEX = /\[LI_SENT(?:\s+\d{4}-\d{2}-\d{2})?\]/i;
+
+/**
+ * 判断该线索是否已经在备注中标记过 LinkedIn Connect 已发送（复用现有 `notes` 字段，免 DB 迁移）。
+ */
+export function hasLinkedInConnectSent(notes?: string | null): boolean {
+  if (!notes) return false;
+  return LINKEDIN_SENT_MARKER_REGEX.test(notes);
+}
+
+/**
+ * 在线索备注中幂等地写入 `[LI_SENT YYYY-MM-DD]` 标记。
+ */
+export function markLinkedInConnectInNotes(
+  notes?: string | null,
+  dateStr: string = new Date().toISOString().slice(0, 10),
+): string {
+  const existing = (notes ?? "").trim();
+  if (hasLinkedInConnectSent(existing)) {
+    return existing;
+  }
+  const marker = `[LI_SENT ${dateStr}]`;
+  return existing ? `${existing}\n${marker}` : marker;
+}
+
+/**
+ * 判断一条已发送线索是否进入 LinkedIn 协同队列，并区分“已满 24h · 今日优先”与“刚发首封 · 建议次日加”。
+ */
+export function getLinkedInSynergyState(
+  lead: {
+    status: string;
+    sentAt: string | null;
+    notes?: string | null;
+  },
+  todayIsoDate: string = new Date().toISOString().slice(0, 10),
+): "due_now" | "tomorrow" | "done" | "ineligible" {
+  if (lead.status !== "sent") return "ineligible";
+  if (hasLinkedInConnectSent(lead.notes)) return "done";
+  const sentDate = lead.sentAt ? lead.sentAt.slice(0, 10) : "";
+  if (sentDate && todayIsoDate && sentDate < todayIsoDate) {
+    return "due_now";
+  }
+  return "tomorrow";
+}
+
+/**
+ * 生成 LinkedIn Day +1 协同附言（严格 ≤ 280 字符、纯文本无链接，降低账号风控）。
+ */
+export function buildLinkedInConnectNote({
+  companyName,
+  contactName,
+  campaignKey,
+  emailLanguage,
+}: {
+  companyName: string;
+  contactName?: string | null;
+  campaignKey: OutreachCampaignKey;
+  emailLanguage: "en" | "zh";
+}): string {
+  const firstName = contactName?.trim().split(/\s+/)[0] || "";
+  const shortCompany = companyName.trim().slice(0, 42);
+  let draft: string;
+
+  if (emailLanguage === "zh") {
+    const hi = firstName ? `${firstName} 你好，` : `你好，看到你在 ${shortCompany} 负责业务，`;
+    if (campaignKey === "docpulse_automation") {
+      draft = `${hi}刚发了封简短邮件到你邮箱，分享了一套可私有化部署给 n8n/Make 客户的单据明细复核底座。无需开会，如有 2 份脱敏发票样本欢迎随时发我免费跑测。`;
+    } else if (campaignKey === "docpulse_accounting") {
+      draft = `${hi}刚发了封简短邮件，分享我们做的一款私有化多行发票校验与审计表导出工具，适合 Xero/QB 团队。无需开会，随时可发 2 份脱敏账单让我帮你试跑。`;
+    } else if (campaignKey === "docpulse_freight") {
+      draft = `${hi}刚发了封简短邮件，分享一套可内网部署的商业发票/装箱单/提单自动提取与坐标核对工具。无需开会，如有 2 份脱敏单证欢迎随时发我测试准确率。`;
+    } else {
+      draft = `${hi}刚发了封简短邮件自我介绍——我是一名独立全栈工程师（Next.js/React/AI），长期为海外设计团队提供异步外包开发支持，很高兴先加个好友保持联系。`;
+    }
+  } else {
+    const hi = firstName ? `Hi ${firstName},` : `Hi ${shortCompany} team,`;
+    if (campaignKey === "docpulse_automation") {
+      draft = `${hi} sent a quick note to your inbox—I built a self-hosted HITL invoice/document review workbench with webhooks for n8n & Make agencies. No call needed; happy to run 2 redacted sample PDFs anytime.`;
+    } else if (campaignKey === "docpulse_accounting") {
+      draft = `${hi} sent a short note to your inbox—I built a self-hosted multi-line invoice review & audit-Excel tool for bookkeeping teams. No call needed; happy to benchmark 2 redacted bills for you anytime.`;
+    } else if (campaignKey === "docpulse_freight") {
+      draft = `${hi} sent a brief note to your inbox—I built a private-cloud Docker tool for commercial invoice, packing list & AWB extraction with PDF review. Happy to test 2 redacted sample docs async anytime.`;
+    } else {
+      draft = `${hi} sent a quick note to your inbox—I'm an independent full-stack dev (Next.js/React/AI) helping boutique studios with async overflow builds. Would love to connect here.`;
+    }
+  }
+
+  return draft.length <= 280 ? draft : `${draft.slice(0, 277).trimEnd()}...`;
+}
+
+/**
+ * 构建 LinkedIn 找人搜索链接（已有精准 linkedinUrl 时直接复用）。
+ */
+export function buildLinkedInSearchUrl(lead: {
+  companyName: string;
+  contactName?: string | null;
+  linkedinUrl?: string | null;
+  campaignKey: OutreachCampaignKey;
+}): string {
+  if (lead.linkedinUrl?.trim()) {
+    return lead.linkedinUrl.trim();
+  }
+  const roleHint =
+    lead.campaignKey === "docpulse_automation"
+      ? "Founder Automation"
+      : lead.campaignKey === "docpulse_accounting"
+        ? "Managing Partner Bookkeeping"
+        : lead.campaignKey === "docpulse_freight"
+          ? "Operations Director Customs"
+          : "Founder Creative Director";
+  const keywords = lead.contactName?.trim()
+    ? `${lead.contactName.trim()} ${lead.companyName.trim()}`
+    : `${lead.companyName.trim()} ${roleHint}`;
+  return `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(keywords)}`;
 }

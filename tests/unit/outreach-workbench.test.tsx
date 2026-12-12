@@ -51,11 +51,11 @@ function makeLead(overrides: Partial<OutreachLead>): OutreachLead {
   };
 }
 
-function renderWorkbench(leads: OutreachLead[]) {
+function renderWorkbench(leads: OutreachLead[], profileOverrides: Partial<OutreachProfile> = {}) {
   return render(
     <LocaleProvider initialLocale="zh">
       <OutreachWorkbench
-        initialProfile={BASE_PROFILE}
+        initialProfile={{ ...BASE_PROFILE, ...profileOverrides }}
         initialLeads={leads}
         initialSentRecords={[]}
         discoveryStatus={{ serper: false, tavily: false, google_places: false }}
@@ -66,12 +66,12 @@ function renderWorkbench(leads: OutreachLead[]) {
   );
 }
 
-describe("OutreachWorkbench processed lead hiding", () => {
+describe("OutreachWorkbench Phase 1 SOP layout & processed lead hiding", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it("hides sent, skipped, replied, and converted leads by default and scopes quick filters to pending leads", () => {
+  it("defaults to Today's Queue, hides processed leads, and supports personal-email filtering & Archive tab", () => {
     const leads: OutreachLead[] = [
       makeLead({
         id: "lead-new",
@@ -83,18 +83,28 @@ describe("OutreachWorkbench processed lead hiding", () => {
         contactEmail: null,
       }),
       makeLead({
-        id: "lead-eval",
+        id: "lead-eval-direct",
         companyName: "Pronto Marketing",
         normalizedDomain: "prontomarketing.com",
         status: "evaluated",
         fitVerdict: "strong_fit",
-        contactEmail: "hello@prontomarketing.com",
+        contactEmail: "sarah@prontomarketing.com",
+      }),
+      makeLead({
+        id: "lead-eval-role",
+        companyName: "Generic Inbox Studio",
+        normalizedDomain: "genericstudio.io",
+        status: "evaluated",
+        fitVerdict: "possible_fit",
+        fitScore: 70,
+        contactEmail: "info@genericstudio.io",
       }),
       makeLead({
         id: "lead-sent",
         companyName: "Nika Agency",
         normalizedDomain: "nika.agency",
         status: "sent",
+        sentAt: "2026-12-08T10:00:00.000Z",
         fitVerdict: "strong_fit",
         contactEmail: "contact@nika.agency",
       }),
@@ -128,31 +138,29 @@ describe("OutreachWorkbench processed lead hiding", () => {
 
     renderWorkbench(leads);
 
-    // 默认视图只展示待评估 + 已评估
+    // 默认首屏「今日执行 · 待发首封」只展示待处理线索，自动隐藏所有已处理记录
+    expect(screen.getAllByText("Pronto Marketing").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("Fresh Studio")).toBeInTheDocument();
-    expect(screen.getByText("Pronto Marketing")).toBeInTheDocument();
+    expect(screen.getByText("Generic Inbox Studio")).toBeInTheDocument();
     expect(screen.queryByText("Nika Agency")).not.toBeInTheDocument();
     expect(screen.queryByText("NetBramha Studios")).not.toBeInTheDocument();
     expect(screen.queryByText("Reply Studio")).not.toBeInTheDocument();
     expect(screen.queryByText("Converted Agency")).not.toBeInTheDocument();
 
-    // 快捷筛选按钮数量均只统计待处理线索，不包含已发送/已跳过/已回复/已转客户
-    expect(screen.getByRole("button", { name: "待处理 (2)" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "已有邮箱 (1)" })).toBeInTheDocument();
+    // 快捷过滤计数精准隔离，仅个人邮箱只统计 sarah@prontomarketing.com
+    expect(screen.getByRole("button", { name: "已有邮箱 (2)" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "仅个人邮箱 (1)" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "高匹配推荐 (1)" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "已隐藏已处理 (4)" })).toBeInTheDocument();
-
-    // 批量评估按钮只统计待处理且未评分的 Fresh Studio，不包含已跳过的 NetBramha Studios
     expect(screen.getByRole("button", { name: /批量 AI 评估待处理 \(1\)/ })).toBeInTheDocument();
 
-    // 点击「已有邮箱 (1)」只显示 Pronto Marketing
-    fireEvent.click(screen.getByRole("button", { name: "已有邮箱 (1)" }));
-    expect(screen.getByText("Pronto Marketing")).toBeInTheDocument();
+    // 勾选「仅个人邮箱 (1)」后，Generic Inbox Studio 和 Fresh Studio 均被过滤
+    fireEvent.click(screen.getByRole("button", { name: "仅个人邮箱 (1)" }));
+    expect(screen.getAllByText("Pronto Marketing").length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText("Generic Inbox Studio")).not.toBeInTheDocument();
     expect(screen.queryByText("Fresh Studio")).not.toBeInTheDocument();
-    expect(screen.queryByText("Nika Agency")).not.toBeInTheDocument();
 
-    // 展开已处理记录后可按状态查看历史，再点击隐藏则回到待处理
-    fireEvent.click(screen.getByRole("button", { name: "已隐藏已处理 (4)" }));
+    // 切换到「历史与转化 (4)」Tab 可查看已处理记录，并可按子状态筛选
+    fireEvent.click(screen.getByRole("button", { name: "历史与转化 (4)" }));
     expect(screen.getByText("Nika Agency")).toBeInTheDocument();
     expect(screen.getByText("NetBramha Studios")).toBeInTheDocument();
     expect(screen.queryByText("Pronto Marketing")).not.toBeInTheDocument();
@@ -160,14 +168,68 @@ describe("OutreachWorkbench processed lead hiding", () => {
     fireEvent.click(screen.getByRole("button", { name: "已发送 (1)" }));
     expect(screen.getByText("Nika Agency")).toBeInTheDocument();
     expect(screen.queryByText("NetBramha Studios")).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "隐藏已处理 (4)" }));
-    expect(screen.getByText("Fresh Studio")).toBeInTheDocument();
-    expect(screen.getByText("Pronto Marketing")).toBeInTheDocument();
-    expect(screen.queryByText("Nika Agency")).not.toBeInTheDocument();
   });
 
-  it("helps find hidden processed leads when searching from the default pending view", () => {
+  it("supports LinkedIn synergy queue, Triage exports, Acquire directories, and Settings drawer", () => {
+    const leads: OutreachLead[] = [
+      makeLead({
+        id: "lead-auto-eval",
+        companyName: "MakeOps Agency",
+        normalizedDomain: "makeops.io",
+        campaignKey: "docpulse_automation",
+        status: "evaluated",
+        contactEmail: "founder@makeops.io",
+      }),
+      makeLead({
+        id: "lead-auto-sent",
+        companyName: "FlowCraft Labs",
+        normalizedDomain: "flowcraft.io",
+        campaignKey: "docpulse_automation",
+        status: "sent",
+        sentAt: "2026-12-08T09:00:00.000Z",
+        contactName: "Liam Patel",
+        contactEmail: "liam@flowcraft.io",
+      }),
+      makeLead({
+        id: "lead-other-campaign",
+        companyName: "Old Design Studio",
+        normalizedDomain: "olddesign.co",
+        campaignKey: "design_agency",
+        status: "evaluated",
+      }),
+    ];
+
+    renderWorkbench(leads, { activeCampaign: "docpulse_automation" });
+
+    // 默认按当前战役隔离，不混入 design_agency 的旧线索
+    expect(screen.getAllByText("MakeOps Agency").length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText("Old Design Studio")).not.toBeInTheDocument();
+
+    // 切到 LinkedIn 协同子队列，右侧直接展示 <280 字符协同附言卡片
+    fireEvent.click(screen.getByRole("button", { name: /LinkedIn 协同 \(1\)/ }));
+    expect(screen.getAllByText("FlowCraft Labs").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/LinkedIn Day \+1 协同附言/)).toBeInTheDocument();
+
+    // 切到「线索初筛池」展示 Apollo 与 Instantly CSV 导出按钮
+    fireEvent.click(screen.getByRole("button", { name: /线索初筛池/ }));
+    expect(
+      screen.getByRole("button", { name: /导出 Instantly 发信 CSV \(1\)/ }),
+    ).toBeInTheDocument();
+
+    // 切到「采集与目录」展示自动化代理商战役专属官方垂直目录
+    fireEvent.click(screen.getByRole("button", { name: "采集与目录" }));
+    expect(screen.getByText("n8n 官方伙伴目录")).toBeInTheDocument();
+    expect(screen.getByText("Make.com 伙伴目录")).toBeInTheDocument();
+
+    // 点击顶栏「设置」打开右侧抽屉，展示开发者画像 / IMAP / AI 选项卡
+    fireEvent.click(screen.getByRole("button", { name: "设置" }));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "开发者画像" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "IMAP 邮箱同步" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "AI 模型 (BYOK)" })).toBeInTheDocument();
+  });
+
+  it("helps find hidden archived leads when searching from Today's Queue", () => {
     const leads: OutreachLead[] = [
       makeLead({
         id: "lead-eval",
@@ -189,14 +251,14 @@ describe("OutreachWorkbench processed lead hiding", () => {
     fireEvent.change(searchInput, { target: { value: "Paper Tiger" } });
 
     expect(
-      screen.getByText(/当前待处理列表中未找到匹配项，但在已隐藏的已处理记录中有 1 条匹配/),
+      screen.getByText(/当前待处理列表中未找到匹配项，但在已隐藏的历史记录中有 1 条匹配/),
     ).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "查看已处理中的匹配项 (1)" }));
+    fireEvent.click(screen.getByRole("button", { name: "查看历史记录中的匹配项 (1)" }));
     expect(screen.getByText("Paper Tiger")).toBeInTheDocument();
   });
 
-  it("immediately hides a lead from the pending queue after marking it sent and shows batch-complete empty state", async () => {
+  it("immediately hides a lead after marking sent and shows batch-complete empty state", async () => {
     const lead = makeLead({
       id: "lead-only",
       companyName: "Pronto Marketing",
@@ -222,7 +284,7 @@ describe("OutreachWorkbench processed lead hiding", () => {
 
     renderWorkbench([lead]);
 
-    expect(screen.getByText("Pronto Marketing")).toBeInTheDocument();
+    expect(screen.getAllByText("Pronto Marketing").length).toBeGreaterThanOrEqual(1);
 
     fireEvent.click(screen.getByRole("button", { name: "标记已发送" }));
 

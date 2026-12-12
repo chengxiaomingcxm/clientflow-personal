@@ -102,7 +102,8 @@ export function decodeBookmarkletBatch(rawHashOrEncoded: string): ParsedLeadInpu
 }
 
 /**
- * 生成可拖入浏览器书签栏的 `javascript:(...)` 一键采集脚本。
+ * 生成可拖入浏览器书签栏的 `javascript:(...)` 多目录通用一键采集脚本。
+ * 兼容 Clutch、Make.com、n8n、Zapier、Xero、QuickBooks、WCAworld、NCBFAA、BIFA、JCtrans 等目录页，以及任意独立机构官网。
  */
 export function buildClutchBookmarkletCode(origin: string): string {
   const safeOrigin = origin.replace(/\/+$/, "");
@@ -113,6 +114,22 @@ export function buildClutchBookmarkletCode(origin: string): string {
   var host = location.hostname.toLowerCase();
   var items = [];
   var seen = {};
+  var blockedHosts = ['clutch.co','linkedin.com','facebook.com','fb.com','twitter.com','x.com','instagram.com','youtube.com','youtu.be','tiktok.com','pinterest.com','google.com','apple.com','make.com','n8n.io','zapier.com','xero.com','intuit.com','wcaworld.com','ncbfaa.org','bifa.org','jctrans.com','apollo.io','cookiebot.com','onetrust.com','trustpilot.com','g2.com','capterra.com','zendesk.com','intercom.io','hubspot.com','calendly.com'];
+  var directoryHosts = ['make.com','n8n.io','zapier.com','xero.com','intuit.com','wcaworld.com','ncbfaa.org','bifa.org','jctrans.com'];
+  function isBlockedHost(h){
+    for(var i=0;i<blockedHosts.length;i++){
+      var b = blockedHosts[i];
+      if(h === b || h.slice(-b.length - 1) === '.' + b) return true;
+    }
+    return false;
+  }
+  function isKnownDirectory(h){
+    for(var i=0;i<directoryHosts.length;i++){
+      var d = directoryHosts[i];
+      if(h === d || h.slice(-d.length - 1) === '.' + d) return true;
+    }
+    return false;
+  }
   function unwrap(href){
     try{
       var u = new URL(href, location.href);
@@ -126,8 +143,9 @@ export function buildClutchBookmarkletCode(origin: string): string {
     try{
       var raw = unwrap(url);
       var parsed = new URL(raw);
+      if(parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return;
       var h = parsed.hostname.toLowerCase().replace(/^www\\./, '');
-      if(!h || h.indexOf('clutch.co') !== -1 || h.indexOf('linkedin.com') !== -1 || h.indexOf('facebook.com') !== -1 || h.indexOf('twitter.com') !== -1 || h.indexOf('x.com') !== -1 || h.indexOf('instagram.com') !== -1) return;
+      if(!h || isBlockedHost(h)) return;
       if(seen[h]) return;
       seen[h] = 1;
       items.push({n:(name||h).trim().slice(0,180), w:parsed.origin + (parsed.pathname === '/' ? '' : parsed.pathname), l:loc||undefined, s:size||undefined, e:email||undefined, u:location.href});
@@ -191,6 +209,20 @@ export function buildClutchBookmarkletCode(origin: string): string {
     }
     return sizeEl ? (sizeEl.textContent || '').replace(/\\s+/g, ' ').trim() : '';
   }
+  function extractCardName(card, anchor){
+    if(card){
+      var heading = card.querySelector('h1, h2, h3, h4, [class*="name"], [class*="title"], strong');
+      if(heading && heading.textContent){
+        var t = heading.textContent.replace(/\\s+/g, ' ').trim();
+        if(t.length >= 2 && t.length <= 120) return t;
+      }
+    }
+    var aText = (anchor && anchor.textContent ? anchor.textContent : '').replace(/\\s+/g, ' ').trim();
+    if(aText && !/^(visit|website|site|learn more|view|open|官网|访问)$/i.test(aText) && aText.length <= 100){
+      return aText;
+    }
+    return '';
+  }
   if(host.indexOf('clutch.co') !== -1){
     var cards = document.querySelectorAll('li.provider, li.provider-row, [data-provider-id], .provider-list-item, .directory-list li');
     cards.forEach(function(card){
@@ -206,13 +238,24 @@ export function buildClutchBookmarkletCode(origin: string): string {
         pushItem(title, a.getAttribute('href'), extractLoc(row), extractSize(row));
       });
     }
+  } else if(isKnownDirectory(host)) {
+    var anchors = document.querySelectorAll('a[href^="http://"], a[href^="https://"]');
+    anchors.forEach(function(a){
+      if(items.length >= 60) return;
+      var href = a.getAttribute('href') || '';
+      if(/(privacy|terms|cookie|policy|support|status|docs|blog|login|signup|register)/i.test(href)) return;
+      var card = a.closest('article, li, tr, [class*="card"], [class*="partner"], [class*="member"], [class*="item"], section, div');
+      var mailEl = card ? card.querySelector('a[href^="mailto:"]') : null;
+      var mail = mailEl ? mailEl.getAttribute('href').replace(/^mailto:/i,'').split('?')[0] : '';
+      pushItem(extractCardName(card, a), href, extractLoc(card), extractSize(card), mail);
+    });
   } else {
     var mailEl = document.querySelector('a[href^="mailto:"]');
     var mail = mailEl ? mailEl.getAttribute('href').replace(/^mailto:/i,'').split('?')[0] : '';
     pushItem(document.title.split(/[|\\-–—]/)[0] || host, location.href, '', '', mail);
   }
   if(items.length === 0){
-    alert('ClientFlow: 未在当前页面检测到可用的机构官网外链（请先进入 Clutch 列表页并等待页面加载完成，或在目标机构官网内点击）。');
+    alert('ClientFlow: 未在当前页面检测到可用的机构官网外链（请等待目录列表加载完成，或在目标机构详情页/官网内点击）。');
     return;
   }
   var json = JSON.stringify(items.slice(0, 60));
@@ -234,3 +277,5 @@ export function buildClutchBookmarkletCode(origin: string): string {
 
   return `javascript:${scriptBody}`;
 }
+
+export const buildUniversalDirectoryBookmarkletCode = buildClutchBookmarkletCode;

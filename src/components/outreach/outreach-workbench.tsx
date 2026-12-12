@@ -1,17 +1,19 @@
 "use client";
 
 import {
+  Archive,
   Bookmark,
-  Check,
-  ChevronDown,
-  ChevronUp,
-  Copy,
-  Eye,
-  EyeOff,
-  FileSpreadsheet,
-  Globe,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Download,
+  Filter,
+  Mail,
+  MessageSquarePlus,
+  Plus,
   RefreshCw,
   Search,
+  Send,
   Settings2,
   Sparkles,
   UserCheck,
@@ -19,38 +21,49 @@ import {
 import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 
 import { useLocale } from "@/components/i18n/locale-provider";
+import { OutreachAcquirePanel } from "@/components/outreach/outreach-acquire-panel";
 import {
   OutreachLeadCard,
   type DuplicateCheckResult,
 } from "@/components/outreach/outreach-lead-card";
+import {
+  OutreachSettingsDrawer,
+  type SettingsDrawerTab,
+} from "@/components/outreach/outreach-settings-drawer";
 import { useClientClock } from "@/components/outreach/use-client-clock";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
 import { buildClutchBookmarkletCode } from "@/lib/outreach/bookmarklet";
 import {
   getCampaignConfig,
+  getLinkedInSynergyState,
   isLeadFollowUpDue,
+  isRoleBasedEmail,
   normalizeCampaignKey,
   OUTREACH_CAMPAIGN_KEYS,
   OUTREACH_CAMPAIGNS,
 } from "@/lib/outreach/campaigns";
 import type { DiscoveryProvider, DiscoveryProviderStatus } from "@/lib/outreach/discovery";
 import type { OutreachSentRecord, SkippedAlreadySentLead } from "@/lib/outreach/duplicate-guard";
+import {
+  buildApolloEnrichmentCsv,
+  buildInstantlyCampaignCsv,
+  downloadCsvFile,
+  selectLeadsForApolloEnrichment,
+  selectLeadsForInstantlyExport,
+} from "@/lib/outreach/export";
 import type { OutreachLead, OutreachProfile } from "@/lib/outreach/queries";
 import { getSendTimeRecommendation } from "@/lib/outreach/timezone";
 import { cn } from "@/lib/utils";
 import type { OutreachCampaignKey, OutreachLeadStatus } from "@/types/database";
 
-type AcquisitionTab = "discover" | "import" | "bookmarklet";
-type ActiveFilterStatus =
-  "pending" | "follow_up_due" | "has_email" | "high_fit" | "send_now" | "new" | "evaluated";
-type ProcessedFilterStatus =
-  "processed" | "sent" | "replied" | "bounced" | "converted" | "skipped" | "all";
-type FilterStatus = ActiveFilterStatus | ProcessedFilterStatus;
+type WorkbenchTab = "today" | "triage" | "acquire" | "archive";
+type TodaySubQueue = "ready_to_send" | "follow_up" | "linkedin";
+type TriageFilter = "all_pending" | "new" | "missing_personal_email" | "low_fit" | "evaluated";
+type ArchiveFilter = "processed" | "replied" | "sent" | "bounced" | "converted" | "skipped" | "all";
+type CampaignScope = "active" | "all";
 
 const PROCESSED_STATUSES = new Set<OutreachLeadStatus>([
   "sent",
@@ -58,16 +71,6 @@ const PROCESSED_STATUSES = new Set<OutreachLeadStatus>([
   "bounced",
   "converted",
   "skipped",
-]);
-
-const PROCESSED_FILTER_SET = new Set<FilterStatus>([
-  "processed",
-  "sent",
-  "replied",
-  "bounced",
-  "converted",
-  "skipped",
-  "all",
 ]);
 
 function isProcessedLeadStatus(status: OutreachLeadStatus): boolean {
@@ -171,13 +174,21 @@ function buildAlreadySentSuffix(
   return `, auto-skipped ${count} already-sent agencies${domainList}`;
 }
 
-const IMAP_PRESETS = [
-  { labelZh: "QQ / Foxmail 个人", labelEn: "QQ / Foxmail", host: "imap.qq.com", port: 993 },
-  { labelZh: "腾讯企业邮", labelEn: "Tencent Exmail", host: "imap.exmail.qq.com", port: 993 },
-  { labelZh: "网易 163", labelEn: "163 Mail", host: "imap.163.com", port: 993 },
-  { labelZh: "Gmail", labelEn: "Gmail", host: "imap.gmail.com", port: 993 },
-  { labelZh: "iCloud", labelEn: "iCloud", host: "imap.mail.me.com", port: 993 },
-] as const;
+/**
+ * 为「今日执行 · 待发首封」队列计算优先级：已评估且有个人邮箱的高分机构优先置顶。
+ */
+function scoreLeadExecutionPriority(lead: OutreachLead): number {
+  let score = 0;
+  if (lead.status === "evaluated") score += 400;
+  const email = lead.contactEmail?.trim();
+  if (email) {
+    score += isRoleBasedEmail(email) ? 150 : 300;
+  }
+  if (lead.fitVerdict === "strong_fit") score += 200;
+  else if (lead.fitVerdict === "possible_fit") score += 80;
+  score += lead.fitScore ?? 0;
+  return score;
+}
 
 export function OutreachWorkbench({
   initialProfile,
@@ -204,11 +215,27 @@ export function OutreachWorkbench({
   const [activeCampaign, setActiveCampaign] = useState<OutreachCampaignKey>(
     normalizeCampaignKey(initialProfile.activeCampaign),
   );
+  const [campaignScope, setCampaignScope] = useState<CampaignScope>("active");
   const activeCampaignConfig = useMemo(() => getCampaignConfig(activeCampaign), [activeCampaign]);
-  const [showProfilePanel, setShowProfilePanel] = useState(!initialProfile.senderName);
-  const [isSavingProfile, setIsSavingProfile] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<AcquisitionTab>("discover");
+  // 顶层 4 个 SOP 工作区 Tab 与设置抽屉状态
+  const [workbenchTab, setWorkbenchTab] = useState<WorkbenchTab>("today");
+  const [todaySubQueue, setTodaySubQueue] = useState<TodaySubQueue>("ready_to_send");
+  const [triageFilter, setTriageFilter] = useState<TriageFilter>("all_pending");
+  const [archiveFilter, setArchiveFilter] = useState<ArchiveFilter>("processed");
+  const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
+
+  // 今日执行队列快捷属性过滤
+  const [filterHasEmail, setFilterHasEmail] = useState(false);
+  const [filterPersonalEmail, setFilterPersonalEmail] = useState(false);
+  const [filterStrongFit, setFilterStrongFit] = useState(false);
+  const [filterSendNow, setFilterSendNow] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+
+  // 设置抽屉状态（开发者画像 / IMAP / AI BYOK）
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsDrawerTab>("profile");
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [notice, setNotice] = useState<{ variant: "default" | "destructive"; text: string } | null>(
     null,
   );
@@ -237,29 +264,24 @@ export function OutreachWorkbench({
   const [csvText, setCsvText] = useState("");
   const [isImporting, setIsImporting] = useState(false);
 
-  // Bookmarklet 书签状态（使用 useSyncExternalStore 避免 SSR/CSR 不一致及 effect 内同步 setState）
+  // Bookmarklet 书签状态
   const appOrigin = useSyncExternalStore(subscribeNoop, readWindowOrigin, () => DEFAULT_ORIGIN);
   const pendingBatchParam = useSyncExternalStore(subscribeHash, readBatchHash, () => null);
-  const [bookmarkletCopied, setBookmarkletCopied] = useState(false);
 
-  // 筛选与批量评估状态（默认只展示未处理的新客户/已评估客户，隐藏已发送/已跳过/已回复/已转客户）
-  const [statusFilter, setStatusFilter] = useState<FilterStatus>("pending");
-  const [showProcessedFilters, setShowProcessedFilters] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
+  // 批量评估 / 批量跳过状态
   const [evaluatingIds, setEvaluatingIds] = useState<Set<string>>(new Set());
   const [batchProgress, setBatchProgress] = useState<{ current: number; total: number } | null>(
     null,
   );
+  const [isBulkSkippingLowFit, setIsBulkSkippingLowFit] = useState(false);
 
-  // 可选 AI BYOK 内存状态
-  const [showAiByok, setShowAiByok] = useState(false);
+  // AI BYOK 内存状态
   const [aiApiKey, setAiApiKey] = useState("");
   const [aiBaseUrl, setAiBaseUrl] = useState("https://api.openai.com/v1");
   const [aiModel, setAiModel] = useState("gpt-4o-mini");
 
-  // 只读 IMAP 已发送同步 & 发信防重状态（可选内存 BYOK）
+  // 只读 IMAP 同步内存状态
   const [isSyncingImap, setIsSyncingImap] = useState(false);
-  const [showImapSettings, setShowImapSettings] = useState(false);
   const [imapHost, setImapHost] = useState("imap.qq.com");
   const [imapPort, setImapPort] = useState(993);
   const [imapUser, setImapUser] = useState("");
@@ -268,7 +290,6 @@ export function OutreachWorkbench({
 
   const bookmarkletCode = useMemo(() => buildClutchBookmarkletCode(appOrigin), [appOrigin]);
 
-  // 绕过 React 19 对 `href="javascript:..."` 的安全拦截警告，在锚点挂载或 origin 变化时直接写入书签脚本
   const setBookmarkletLinkNode = useCallback(
     (node: HTMLAnchorElement | null) => {
       if (node) {
@@ -283,85 +304,22 @@ export function OutreachWorkbench({
     [nowMs],
   );
 
-  const statusCounts = useMemo(() => {
-    let pending = 0;
-    let processed = 0;
-    let followUpDue = 0;
-    let hasEmail = 0;
-    let highFit = 0;
-    let newCount = 0;
-    let evaluated = 0;
-    let sent = 0;
-    let sentToday = 0;
-    let replied = 0;
-    let bounced = 0;
-    let converted = 0;
-    let skipped = 0;
+  // 按当前战役范围过滤视图线索（默认隔离当前战役，防止 4 条业务线串台；可一键切换查看全部战役）
+  const scopedLeads = useMemo(() => {
+    if (campaignScope === "all") return leads;
+    return leads.filter((lead) => lead.campaignKey === activeCampaign);
+  }, [activeCampaign, campaignScope, leads]);
 
-    for (const lead of leads) {
-      const isProcessed = isProcessedLeadStatus(lead.status);
-      if (isProcessed) {
-        processed += 1;
-      } else {
-        pending += 1;
-        if (lead.contactEmail?.trim()) hasEmail += 1;
-        if (lead.fitVerdict === "strong_fit") highFit += 1;
-      }
-
-      if (todayIsoDate && isLeadFollowUpDue(lead, todayIsoDate)) {
-        followUpDue += 1;
-      }
-
-      if (lead.status === "new") newCount += 1;
-      else if (lead.status === "evaluated") evaluated += 1;
-      else if (lead.status === "sent") {
-        sent += 1;
-        if (todayIsoDate && lead.sentAt && lead.sentAt.slice(0, 10) === todayIsoDate) {
-          sentToday += 1;
-        }
-      } else if (lead.status === "replied") replied += 1;
-      else if (lead.status === "bounced") bounced += 1;
-      else if (lead.status === "converted") converted += 1;
-      else if (lead.status === "skipped") skipped += 1;
-    }
-
-    return {
-      total: leads.length,
-      pending,
-      processed,
-      followUpDue,
-      hasEmail,
-      highFit,
-      newCount,
-      evaluated,
-      sent,
-      sentToday,
-      replied,
-      bounced,
-      converted,
-      skipped,
-    };
-  }, [leads, todayIsoDate]);
-
-  const metrics = useMemo(() => {
-    return {
-      total: statusCounts.total,
-      pending: statusCounts.pending,
-      processed: statusCounts.processed,
-      followUpDue: statusCounts.followUpDue,
-      strongFit: statusCounts.highFit,
-      sent: statusCounts.sent,
-      sentToday: statusCounts.sentToday,
-      bounced: statusCounts.bounced,
-      converted: statusCounts.replied + statusCounts.converted,
-    };
-  }, [statusCounts]);
+  const otherCampaignLeadsCount = useMemo(
+    () => leads.filter((lead) => lead.campaignKey !== activeCampaign).length,
+    [activeCampaign, leads],
+  );
 
   const sendNowIds = useMemo(() => {
     const ids = new Set<string>();
     if (nowMs === null || !userTimeZone) return ids;
     const now = new Date(nowMs);
-    for (const lead of leads) {
+    for (const lead of scopedLeads) {
       if (isProcessedLeadStatus(lead.status)) {
         continue;
       }
@@ -378,59 +336,253 @@ export function OutreachWorkbench({
       }
     }
     return ids;
-  }, [leads, locale, nowMs, userTimeZone]);
+  }, [locale, nowMs, scopedLeads, userTimeZone]);
+
+  const statusCounts = useMemo(() => {
+    let pending = 0;
+    let processed = 0;
+    let followUpDue = 0;
+    let linkedInEligible = 0;
+    let linkedInDueNow = 0;
+    let hasEmail = 0;
+    let personalEmail = 0;
+    let missingPersonalEmail = 0;
+    let highFit = 0;
+    let lowFit = 0;
+    let newCount = 0;
+    let evaluated = 0;
+    let sent = 0;
+    let sentToday = 0;
+    let replied = 0;
+    let bounced = 0;
+    let converted = 0;
+    let skipped = 0;
+
+    for (const lead of scopedLeads) {
+      const processedFlag = isProcessedLeadStatus(lead.status);
+      if (processedFlag) {
+        processed += 1;
+      } else {
+        pending += 1;
+        const email = lead.contactEmail?.trim();
+        if (email) {
+          hasEmail += 1;
+          if (!isRoleBasedEmail(email)) {
+            personalEmail += 1;
+          } else {
+            missingPersonalEmail += 1;
+          }
+        } else {
+          missingPersonalEmail += 1;
+        }
+        if (lead.fitVerdict === "strong_fit") highFit += 1;
+        if (lead.fitScore !== null && lead.fitScore < 60) lowFit += 1;
+      }
+
+      if (todayIsoDate && isLeadFollowUpDue(lead, todayIsoDate)) {
+        followUpDue += 1;
+      }
+
+      const liState = getLinkedInSynergyState(lead, todayIsoDate);
+      if (liState === "due_now" || liState === "tomorrow") {
+        linkedInEligible += 1;
+        if (liState === "due_now") linkedInDueNow += 1;
+      }
+
+      if (lead.status === "new") newCount += 1;
+      else if (lead.status === "evaluated") evaluated += 1;
+      else if (lead.status === "sent") {
+        sent += 1;
+        if (todayIsoDate && lead.sentAt && lead.sentAt.slice(0, 10) === todayIsoDate) {
+          sentToday += 1;
+        }
+      } else if (lead.status === "replied") replied += 1;
+      else if (lead.status === "bounced") bounced += 1;
+      else if (lead.status === "converted") converted += 1;
+      else if (lead.status === "skipped") skipped += 1;
+    }
+
+    const totalDeliveredAttempts = sent + replied + converted + bounced;
+    const replyRatePct =
+      totalDeliveredAttempts > 0
+        ? Math.round(((replied + converted) / totalDeliveredAttempts) * 1000) / 10
+        : 0;
+    const bounceRatePct =
+      totalDeliveredAttempts > 0 ? Math.round((bounced / totalDeliveredAttempts) * 1000) / 10 : 0;
+
+    return {
+      total: scopedLeads.length,
+      pending,
+      processed,
+      followUpDue,
+      linkedInEligible,
+      linkedInDueNow,
+      hasEmail,
+      personalEmail,
+      missingPersonalEmail,
+      highFit,
+      lowFit,
+      newCount,
+      evaluated,
+      sent,
+      sentToday,
+      replied,
+      bounced,
+      converted,
+      skipped,
+      replyRatePct,
+      bounceRatePct,
+    };
+  }, [scopedLeads, todayIsoDate]);
 
   const matchesSearchQuery = useCallback((lead: OutreachLead, normalizedQuery: string) => {
     if (!normalizedQuery) return true;
     return (
       lead.companyName.toLowerCase().includes(normalizedQuery) ||
       lead.normalizedDomain.toLowerCase().includes(normalizedQuery) ||
+      (lead.contactName ?? "").toLowerCase().includes(normalizedQuery) ||
       (lead.contactEmail ?? "").toLowerCase().includes(normalizedQuery) ||
       (lead.location ?? "").toLowerCase().includes(normalizedQuery)
     );
   }, []);
 
-  const filteredLeads = useMemo(() => {
+  // Tab 1（今日执行）当前子队列线索
+  const todayQueueLeads = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return leads.filter((lead) => {
-      const processed = isProcessedLeadStatus(lead.status);
-      if (statusFilter === "pending") {
-        if (processed) return false;
-      } else if (statusFilter === "follow_up_due") {
+    const list = scopedLeads.filter((lead) => {
+      if (todaySubQueue === "follow_up") {
         if (!todayIsoDate || !isLeadFollowUpDue(lead, todayIsoDate)) return false;
-      } else if (statusFilter === "has_email") {
-        if (processed || !lead.contactEmail?.trim()) return false;
-      } else if (statusFilter === "high_fit") {
-        if (processed || lead.fitVerdict !== "strong_fit") return false;
-      } else if (statusFilter === "send_now") {
-        if (!sendNowIds.has(lead.id)) return false;
-      } else if (statusFilter === "processed") {
-        if (!processed) return false;
-      } else if (statusFilter !== "all" && lead.status !== statusFilter) {
-        return false;
+      } else if (todaySubQueue === "linkedin") {
+        const liState = getLinkedInSynergyState(lead, todayIsoDate);
+        if (liState !== "due_now" && liState !== "tomorrow") return false;
+      } else {
+        // ready_to_send：所有待处理线索（隐藏已发送/已跳过/已回复/已退信/已转客户）
+        if (isProcessedLeadStatus(lead.status)) return false;
+        const email = lead.contactEmail?.trim();
+        if (filterHasEmail && !email) return false;
+        if (filterPersonalEmail && (!email || isRoleBasedEmail(email))) return false;
+        if (filterStrongFit && lead.fitVerdict !== "strong_fit") return false;
+        if (filterSendNow && !sendNowIds.has(lead.id)) return false;
       }
 
       return matchesSearchQuery(lead, q);
     });
-  }, [leads, matchesSearchQuery, searchQuery, sendNowIds, statusFilter, todayIsoDate]);
 
+    if (todaySubQueue === "ready_to_send") {
+      return [...list].sort(
+        (a, b) => scoreLeadExecutionPriority(b) - scoreLeadExecutionPriority(a),
+      );
+    }
+    if (todaySubQueue === "linkedin") {
+      return [...list].sort((a, b) => {
+        const aDue = getLinkedInSynergyState(a, todayIsoDate) === "due_now" ? 1 : 0;
+        const bDue = getLinkedInSynergyState(b, todayIsoDate) === "due_now" ? 1 : 0;
+        if (aDue !== bDue) return bDue - aDue;
+        return (b.fitScore ?? 0) - (a.fitScore ?? 0);
+      });
+    }
+    return list;
+  }, [
+    filterHasEmail,
+    filterPersonalEmail,
+    filterSendNow,
+    filterStrongFit,
+    matchesSearchQuery,
+    scopedLeads,
+    searchQuery,
+    sendNowIds,
+    todayIsoDate,
+    todaySubQueue,
+  ]);
+
+  // Master-Detail 当前选中线索（自动回退到队列第一条）
+  const selectedTodayLead = useMemo(() => {
+    if (todayQueueLeads.length === 0) return null;
+    if (selectedLeadId) {
+      const found = todayQueueLeads.find((item) => item.id === selectedLeadId);
+      if (found) return found;
+    }
+    return todayQueueLeads[0];
+  }, [selectedLeadId, todayQueueLeads]);
+
+  const selectedTodayIndex = useMemo(() => {
+    if (!selectedTodayLead) return -1;
+    return todayQueueLeads.findIndex((item) => item.id === selectedTodayLead.id);
+  }, [selectedTodayLead, todayQueueLeads]);
+
+  // Tab 2（线索初筛池）过滤线索
+  const triageLeads = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return scopedLeads.filter((lead) => {
+      if (isProcessedLeadStatus(lead.status)) return false;
+      if (triageFilter === "new" && lead.status !== "new") return false;
+      if (triageFilter === "evaluated" && lead.status !== "evaluated") return false;
+      if (triageFilter === "missing_personal_email") {
+        const email = lead.contactEmail?.trim();
+        if (email && !isRoleBasedEmail(email)) return false;
+      }
+      if (triageFilter === "low_fit" && (lead.fitScore === null || lead.fitScore >= 60)) {
+        return false;
+      }
+      return matchesSearchQuery(lead, q);
+    });
+  }, [matchesSearchQuery, scopedLeads, searchQuery, triageFilter]);
+
+  // Tab 4（历史与转化）过滤线索
+  const archiveLeads = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return scopedLeads.filter((lead) => {
+      const processedFlag = isProcessedLeadStatus(lead.status);
+      if (archiveFilter === "processed" && !processedFlag) return false;
+      if (
+        archiveFilter !== "processed" &&
+        archiveFilter !== "all" &&
+        lead.status !== archiveFilter
+      ) {
+        return false;
+      }
+      return matchesSearchQuery(lead, q);
+    });
+  }, [archiveFilter, matchesSearchQuery, scopedLeads, searchQuery]);
+
+  // 搜索穿透：在「今日执行」或「初筛池」搜不到时，提示历史池中的匹配数量
   const hiddenSearchMatchCount = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q || PROCESSED_FILTER_SET.has(statusFilter)) return 0;
-    return leads.filter((lead) => isProcessedLeadStatus(lead.status) && matchesSearchQuery(lead, q))
-      .length;
-  }, [leads, matchesSearchQuery, searchQuery, statusFilter]);
+    if (!q || workbenchTab === "archive") return 0;
+    return scopedLeads.filter(
+      (lead) => isProcessedLeadStatus(lead.status) && matchesSearchQuery(lead, q),
+    ).length;
+  }, [matchesSearchQuery, scopedLeads, searchQuery, workbenchTab]);
 
   const pendingEvaluateLeads = useMemo(
     () =>
-      leads.filter(
+      scopedLeads.filter(
         (l) => !isProcessedLeadStatus(l.status) && (l.status === "new" || l.fitScore === null),
       ),
-    [leads],
+    [scopedLeads],
+  );
+
+  const lowFitPendingLeads = useMemo(
+    () =>
+      scopedLeads.filter(
+        (l) => !isProcessedLeadStatus(l.status) && l.fitScore !== null && l.fitScore < 60,
+      ),
+    [scopedLeads],
+  );
+
+  const apolloExportCandidates = useMemo(
+    () => selectLeadsForApolloEnrichment(scopedLeads),
+    [scopedLeads],
+  );
+
+  const instantlyExportCandidates = useMemo(
+    () => selectLeadsForInstantlyExport(scopedLeads),
+    [scopedLeads],
   );
 
   async function handleSwitchCampaign(nextCampaign: OutreachCampaignKey) {
     setActiveCampaign(nextCampaign);
+    setSelectedLeadId(null);
     const nextConfig = getCampaignConfig(nextCampaign);
     if (nextConfig.discoveryPresets[0]?.query) {
       setDiscoveryQuery(nextConfig.discoveryPresets[0].query);
@@ -440,8 +592,8 @@ export function OutreachWorkbench({
     setNotice({
       variant: "default",
       text: isZh
-        ? `已切换至「${nextConfig.labelZh}」战役：采集信号词、AI 评估打分规则与开发信角度已同步更新。`
-        : `Switched to "${nextConfig.labelEn}" campaign: discovery presets, AI rubric, and outreach angle updated.`,
+        ? `已切换至「${nextConfig.labelZh}」战役：采集目录、AI 打分规则、开发信与 LinkedIn 协同模板已同步更新。`
+        : `Switched to "${nextConfig.labelEn}": directories, AI rubric, email & LinkedIn templates updated.`,
     });
     try {
       await fetch("/api/outreach/profile", {
@@ -477,11 +629,11 @@ export function OutreachWorkbench({
         return;
       }
       setProfile(data.profile);
-      setShowProfilePanel(false);
+      setSettingsOpen(false);
       setNotice({
         variant: "default",
         text: isZh
-          ? "已保存你的个人能力画像，后续 AI 评估与写信将自动引用。"
+          ? "已保存开发者画像，后续 AI 评估与写信将自动引用。"
           : "Saved developer profile for AI scoring and email drafting.",
       });
     } catch {
@@ -540,9 +692,9 @@ export function OutreachWorkbench({
         setLeads((prev) => mergeImportedLeads(prev, data.inserted, data.enriched));
       }
 
-      if (data.inserted && data.inserted.length > 0 && PROCESSED_FILTER_SET.has(statusFilter)) {
-        setStatusFilter("pending");
-        setShowProcessedFilters(false);
+      if (data.inserted && data.inserted.length > 0) {
+        setWorkbenchTab("triage");
+        setTriageFilter("new");
       }
 
       const enrichedSuffixZh =
@@ -620,9 +772,9 @@ export function OutreachWorkbench({
         setLeads((prev) => mergeImportedLeads(prev, data.inserted, data.enriched));
       }
 
-      if (data.inserted && data.inserted.length > 0 && PROCESSED_FILTER_SET.has(statusFilter)) {
-        setStatusFilter("pending");
-        setShowProcessedFilters(false);
+      if (data.inserted && data.inserted.length > 0) {
+        setWorkbenchTab("triage");
+        setTriageFilter("new");
       }
 
       const enrichedSuffixZh =
@@ -640,7 +792,7 @@ export function OutreachWorkbench({
       setNotice({
         variant: "default",
         text: isZh
-          ? `导入完成：新增 ${data.insertedCount ?? 0} 条线索${enrichedSuffixZh}${alreadySentSuffix}，跳过重复 ${data.skippedDuplicates ?? 0} 条。`
+          ? `导入完成：新增 ${data.insertedCount ?? 0} 条线索${enrichedSuffixZh}${alreadySentSuffix}，跳过重复 ${data.skippedDuplicates ?? 0} 条。已自动切至「线索初筛池」方便批量 AI 评估。`
           : `Imported ${data.insertedCount ?? 0} new leads${enrichedSuffixEn}${alreadySentSuffix} (${data.skippedDuplicates ?? 0} duplicates skipped).`,
       });
       return true;
@@ -696,7 +848,6 @@ export function OutreachWorkbench({
         mode?: "llm" | "heuristic";
         model?: string;
         fallbackReason?: string | null;
-        scrapeOk?: boolean;
         error?: string;
       };
 
@@ -797,6 +948,68 @@ export function OutreachWorkbench({
     });
   }
 
+  async function handleBulkSkipLowFit() {
+    if (lowFitPendingLeads.length === 0) return;
+    setIsBulkSkippingLowFit(true);
+    setNotice(null);
+    let skippedOk = 0;
+
+    try {
+      for (const lead of lowFitPendingLeads) {
+        const response = await fetch(`/api/outreach/leads/${lead.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: "skipped" }),
+        });
+        const data = (await response.json()) as { ok?: boolean; lead?: OutreachLead };
+        if (response.ok && data.ok && data.lead) {
+          skippedOk += 1;
+          setLeads((prev) => prev.map((item) => (item.id === lead.id ? data.lead! : item)));
+        }
+      }
+
+      setNotice({
+        variant: "default",
+        text: isZh
+          ? `已批量跳过 ${skippedOk} 条低匹配线索（< 60 分），已自动归入「历史与转化」隐藏。`
+          : `Skipped ${skippedOk} low-fit leads (<60) and moved them to Archive.`,
+      });
+    } catch {
+      setNotice({
+        variant: "destructive",
+        text: isZh ? "批量跳过低分线索时网络异常。" : "Network error while skipping low-fit leads.",
+      });
+    } finally {
+      setIsBulkSkippingLowFit(false);
+    }
+  }
+
+  function handleExportApolloCsv() {
+    if (apolloExportCandidates.length === 0) return;
+    const csv = buildApolloEnrichmentCsv(apolloExportCandidates);
+    const dateTag = todayIsoDate || new Date().toISOString().slice(0, 10);
+    downloadCsvFile(`clientflow-apollo-enrich-${activeCampaign}-${dateTag}.csv`, csv);
+    setNotice({
+      variant: "default",
+      text: isZh
+        ? `已导出 ${apolloExportCandidates.length} 条无个人邮箱机构域名 CSV，可直接导入 Apollo.io 反查已验证个人邮箱。`
+        : `Exported ${apolloExportCandidates.length} domains for Apollo enrichment.`,
+    });
+  }
+
+  function handleExportInstantlyCsv() {
+    if (instantlyExportCandidates.length === 0) return;
+    const csv = buildInstantlyCampaignCsv(instantlyExportCandidates, profile.emailLanguage);
+    const dateTag = todayIsoDate || new Date().toISOString().slice(0, 10);
+    downloadCsvFile(`clientflow-instantly-${activeCampaign}-${dateTag}.csv`, csv);
+    setNotice({
+      variant: "default",
+      text: isZh
+        ? `已导出 ${instantlyExportCandidates.length} 条可发信线索 CSV（含定制主题、正文、官网亮点与 LinkedIn 附言），可直接导入 Instantly / Smartlead。`
+        : `Exported ${instantlyExportCandidates.length} ready leads in Instantly/Smartlead CSV format.`,
+    });
+  }
+
   async function handlePatchLead(
     leadId: string,
     patch: {
@@ -810,6 +1023,14 @@ export function OutreachWorkbench({
       notes?: string;
     },
   ) {
+    // 若当前处于「今日执行」左右分栏且即将移出当前队列，提前记住下一家 ID 实现无缝推进
+    let nextLeadIdAfterRemoval: string | null = null;
+    if (workbenchTab === "today" && selectedTodayLead?.id === leadId && selectedTodayIndex >= 0) {
+      const nextItem =
+        todayQueueLeads[selectedTodayIndex + 1] ?? todayQueueLeads[selectedTodayIndex - 1] ?? null;
+      nextLeadIdAfterRemoval = nextItem?.id ?? null;
+    }
+
     const response = await fetch(`/api/outreach/leads/${leadId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -827,14 +1048,24 @@ export function OutreachWorkbench({
       });
       return;
     }
+
     setLeads((prev) => prev.map((item) => (item.id === leadId ? data.lead! : item)));
+
+    if (
+      nextLeadIdAfterRemoval &&
+      ((patch.status && isProcessedLeadStatus(patch.status)) ||
+        (todaySubQueue === "linkedin" && patch.notes))
+    ) {
+      setSelectedLeadId(nextLeadIdAfterRemoval);
+    }
+
     if (patch.status && isProcessedLeadStatus(patch.status)) {
       const label = getLeadStatusLabel(patch.status, isZh);
       setNotice({
         variant: "default",
         text: isZh
-          ? `已将「${data.lead.companyName}」标记为${label}，已从待处理列表自动隐藏（可在「已隐藏已处理」中随时查看）。`
-          : `Marked "${data.lead.companyName}" as ${label} and hid it from the active queue.`,
+          ? `已将「${data.lead.companyName}」标记为${label}，已从待处理队列自动隐藏（可在「历史与转化」随时查看）。`
+          : `Marked "${data.lead.companyName}" as ${label} and moved it to Archive.`,
       });
     } else if (patch.status) {
       const label = getLeadStatusLabel(patch.status, isZh);
@@ -843,6 +1074,13 @@ export function OutreachWorkbench({
         text: isZh
           ? `已将「${data.lead.companyName}」恢复为${label}。`
           : `Moved "${data.lead.companyName}" back to ${label}.`,
+      });
+    } else if (patch.notes && /\[LI_SENT/i.test(patch.notes)) {
+      setNotice({
+        variant: "default",
+        text: isZh
+          ? `已记录「${data.lead.companyName}」完成 LinkedIn Connect 协同触达。`
+          : `Recorded LinkedIn Connect sent for "${data.lead.companyName}".`,
       });
     } else {
       setNotice({
@@ -903,12 +1141,13 @@ export function OutreachWorkbench({
   async function handleSyncImap() {
     const imapByok = buildImapByokPayload();
     if (!serverImapConfigured && !imapByok) {
-      setShowImapSettings(true);
+      setSettingsTab("imap");
+      setSettingsOpen(true);
       setNotice({
         variant: "destructive",
         text: isZh
-          ? "尚未配置服务端 IMAP 环境变量，请在下方展开「IMAP 设置」填入邮箱地址与授权码后再同步。"
-          : "IMAP credentials not configured yet. Enter your IMAP email & app password below.",
+          ? "尚未配置服务端 IMAP 环境变量，请在右侧「设置 → IMAP 邮箱同步」填入邮箱与授权码后再同步。"
+          : "IMAP credentials not configured yet. Fill them in Settings → IMAP Sync.",
       });
       return;
     }
@@ -1050,37 +1289,114 @@ export function OutreachWorkbench({
   }
 
   return (
-    <div className="space-y-8">
-      <header className="flex flex-wrap items-end justify-between gap-4">
-        <div className="space-y-2">
-          <div className="inline-flex items-center gap-1.5 rounded-full border bg-muted/50 px-2.5 py-0.5 text-xs font-medium">
-            <UserCheck className="size-3.5" aria-hidden="true" />
-            {isZh ? "个人正式版专属 · 客户演示站完全不可见" : "Personal Workspace Only"}
+    <div className="space-y-5">
+      {/* 1. 精简顶栏：全局战役上下文 + 同步 / 采集 / 设置抽屉 */}
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b pb-4">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="space-y-0.5">
+            <div className="flex items-center gap-2">
+              <h1 className="text-2xl font-semibold tracking-tight">
+                {isZh ? "外联拓客工作台" : "Lead Outreach Workbench"}
+              </h1>
+              <span className="inline-flex items-center gap-1 rounded-full border bg-muted/50 px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+                <UserCheck className="size-3" aria-hidden="true" />
+                {isZh ? "个人正式版" : "Personal"}
+              </span>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              {isZh ? activeCampaignConfig.descriptionZh : activeCampaignConfig.descriptionEn}
+            </p>
           </div>
-          <h1 className="text-3xl font-semibold tracking-tight">
-            {isZh ? "外联拓客与 Foxmail 工作台" : "Lead Outreach & Foxmail Workbench"}
-          </h1>
-          <p className="text-muted-foreground">
-            {isZh
-              ? "自动发现设计机构官网、批量导入 Clutch/Apollo 线索、AI 评估适配度并一键唤起本地 Foxmail 发送定制开发信。"
-              : "Discover design agencies automatically, import Clutch or Apollo lists, score fit with AI, and open tailored emails directly in Foxmail."}
-          </p>
         </div>
 
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => setShowProfilePanel((prev) => !prev)}
-          className="gap-1.5"
-        >
-          {showProfilePanel ? (
-            <ChevronUp className="size-4" aria-hidden="true" />
-          ) : (
-            <ChevronDown className="size-4" aria-hidden="true" />
-          )}
-          {isZh ? "我的开发者画像" : "My Developer Profile"}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1.5">
+            <select
+              aria-label={isZh ? "切换当前外联战役" : "Active outreach campaign"}
+              value={activeCampaign}
+              onChange={(e) => void handleSwitchCampaign(e.target.value as OutreachCampaignKey)}
+              className="h-8 rounded-md border border-input bg-background px-2.5 text-xs font-medium shadow-xs"
+            >
+              {OUTREACH_CAMPAIGN_KEYS.map((key) => {
+                const cfg = OUTREACH_CAMPAIGNS[key];
+                const count = leads.filter(
+                  (l) => l.campaignKey === key && !isProcessedLeadStatus(l.status),
+                ).length;
+                return (
+                  <option key={key} value={key}>
+                    {isZh ? `${cfg.labelZh} (${count}待发)` : `${cfg.labelEn} (${count})`}
+                  </option>
+                );
+              })}
+            </select>
+
+            <Button
+              type="button"
+              size="sm"
+              variant={campaignScope === "all" ? "secondary" : "outline"}
+              onClick={() => setCampaignScope((prev) => (prev === "active" ? "all" : "active"))}
+              className="h-8 px-2.5 text-xs"
+              title={
+                isZh
+                  ? "切换仅看当前战役线索或查看全部战役"
+                  : "Toggle between current campaign only and all campaigns"
+              }
+            >
+              {campaignScope === "active"
+                ? isZh
+                  ? "仅当前战役"
+                  : "This campaign"
+                : isZh
+                  ? `全部战役 (${leads.length})`
+                  : `All (${leads.length})`}
+            </Button>
+          </div>
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={isSyncingImap}
+            onClick={() => void handleSyncImap()}
+            className="h-8 gap-1.5 text-xs"
+          >
+            <RefreshCw
+              className={cn("size-3.5", isSyncingImap && "animate-spin")}
+              aria-hidden="true"
+            />
+            {isSyncingImap
+              ? isZh
+                ? "同步中…"
+                : "Syncing…"
+              : isZh
+                ? `同步 IMAP${sentRecords.length > 0 ? ` (${sentRecords.length})` : ""}`
+                : `Sync IMAP${sentRecords.length > 0 ? ` (${sentRecords.length})` : ""}`}
+          </Button>
+
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => setWorkbenchTab("acquire")}
+            className="h-8 gap-1.5 text-xs"
+          >
+            <Plus className="size-3.5" aria-hidden="true" />
+            {isZh ? "采集线索" : "Acquire"}
+          </Button>
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setSettingsTab(!profile.senderName ? "profile" : "imap");
+              setSettingsOpen(true);
+            }}
+            className="h-8 gap-1.5 text-xs"
+          >
+            <Settings2 className="size-3.5" aria-hidden="true" />
+            {isZh ? "设置" : "Settings"}
+          </Button>
+        </div>
       </header>
 
       {notice ? (
@@ -1107,8 +1423,8 @@ export function OutreachWorkbench({
           <AlertDescription className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <span>
               {isZh
-                ? "点击右侧按钮即可将刚刚采集的机构一次性去重入库。"
-                : "Click to import the agencies captured from your browser tab."}
+                ? `点击右侧按钮即可将刚刚采集的机构一键入库到「${activeCampaignConfig.shortLabelZh}」战役。`
+                : `Import captured agencies into "${activeCampaignConfig.shortLabelEn}".`}
             </span>
             <div className="flex items-center gap-2">
               <Button
@@ -1133,765 +1449,547 @@ export function OutreachWorkbench({
         </Alert>
       ) : null}
 
-      {/* 顶部多战役 / ICP 切换器 */}
-      <Card>
-        <CardContent className="space-y-3 py-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="space-y-0.5">
-              <p className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-                {isZh ? "当前外联战役 / ICP 模板" : "Active Outreach Campaign / ICP"}
-              </p>
-              <p className="text-xs text-muted-foreground">
-                {isZh ? activeCampaignConfig.descriptionZh : activeCampaignConfig.descriptionEn}
-              </p>
-            </div>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {OUTREACH_CAMPAIGN_KEYS.map((key) => {
-              const cfg = OUTREACH_CAMPAIGNS[key];
-              const isActive = key === activeCampaign;
-              return (
-                <Button
-                  key={key}
-                  type="button"
-                  size="sm"
-                  variant={isActive ? "default" : "outline"}
-                  onClick={() => void handleSwitchCampaign(key)}
-                >
-                  {isZh ? cfg.labelZh : cfg.labelEn}
-                </Button>
-              );
-            })}
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* 顶部统计指标 */}
-      <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <StatCard
-          label={isZh ? "待处理线索" : "Pending leads"}
-          value={metrics.pending}
-          hint={
-            metrics.processed > 0
-              ? isZh
-                ? `总计 ${metrics.total} · 已隐藏已处理 ${metrics.processed}`
-                : `${metrics.total} total · ${metrics.processed} processed hidden`
-              : undefined
-          }
-        />
-        <StatCard
-          label={isZh ? "待处理高匹配" : "Pending strong fit"}
-          value={metrics.strongFit}
-          tone="text-emerald-600 dark:text-emerald-400"
-          hint={
-            metrics.followUpDue > 0
-              ? isZh
-                ? `今日到期跟进 ${metrics.followUpDue} 条`
-                : `${metrics.followUpDue} follow-ups due today`
-              : undefined
-          }
-        />
-        <StatCard
-          label={isZh ? "已发送邮件" : "Emails sent"}
-          value={metrics.sent}
+      {/* 2. 四格行动导向看板（可点击直达对应队列） */}
+      <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <ActionStatCard
+          label={isZh ? "待发首封（待处理）" : "Ready to send"}
+          value={statusCounts.pending}
           hint={
             isZh
-              ? `今日已发 ${metrics.sentToday} / 建议单日 ≤ 25${metrics.bounced > 0 ? ` · 退信 ${metrics.bounced}` : ""}`
-              : `${metrics.sentToday} sent today (cap ≤ 25/day)${metrics.bounced > 0 ? ` · ${metrics.bounced} bounced` : ""}`
+              ? `今日已发 ${statusCounts.sentToday} / 建议 ≤ 20 · 高匹配 ${statusCounts.highFit}`
+              : `${statusCounts.sentToday} sent today (cap ≤ 20) · ${statusCounts.highFit} strong fit`
           }
+          tone={statusCounts.sentToday >= 20 ? "text-amber-600 dark:text-amber-400" : undefined}
+          active={workbenchTab === "today" && todaySubQueue === "ready_to_send"}
+          onClick={() => {
+            setWorkbenchTab("today");
+            setTodaySubQueue("ready_to_send");
+          }}
         />
-        <StatCard
-          label={isZh ? "已回复 / 转客户" : "Replied / Converted"}
-          value={metrics.converted}
-          tone="text-primary"
+        <ActionStatCard
+          label={isZh ? "到期跟进 (Day+3 / +7)" : "Follow-ups due"}
+          value={statusCounts.followUpDue}
+          hint={
+            isZh
+              ? statusCounts.followUpDue > 0
+                ? "优先处理：冷邮件 50%+ 回复来自跟进"
+                : "暂无到期跟进，可专注首封发信"
+              : statusCounts.followUpDue > 0
+                ? "Priority: follow-ups drive 50%+ of replies"
+                : "No follow-ups due today"
+          }
+          tone={statusCounts.followUpDue > 0 ? "text-amber-600 dark:text-amber-400" : undefined}
+          active={workbenchTab === "today" && todaySubQueue === "follow_up"}
+          onClick={() => {
+            setWorkbenchTab("today");
+            setTodaySubQueue("follow_up");
+          }}
+        />
+        <ActionStatCard
+          label={isZh ? "LinkedIn 隔日协同" : "LinkedIn synergy"}
+          value={statusCounts.linkedInEligible}
+          hint={
+            isZh
+              ? `已满 24h 优先 ${statusCounts.linkedInDueNow} · 单日建议 ≤ 15`
+              : `${statusCounts.linkedInDueNow} ready (>24h) · cap ≤ 15/day`
+          }
+          tone={statusCounts.linkedInDueNow > 0 ? "text-sky-600 dark:text-sky-400" : undefined}
+          active={workbenchTab === "today" && todaySubQueue === "linkedin"}
+          onClick={() => {
+            setWorkbenchTab("today");
+            setTodaySubQueue("linkedin");
+          }}
+        />
+        <ActionStatCard
+          label={isZh ? "回复 / 投递健康" : "Replies & deliverability"}
+          value={statusCounts.replied + statusCounts.converted}
+          hint={
+            isZh
+              ? `回复率 ${statusCounts.replyRatePct}% · 退信 ${statusCounts.bounced} (${statusCounts.bounceRatePct}%)`
+              : `Reply ${statusCounts.replyRatePct}% · Bounced ${statusCounts.bounced} (${statusCounts.bounceRatePct}%)`
+          }
+          tone={
+            statusCounts.bounceRatePct > 2
+              ? "text-rose-600 dark:text-rose-400"
+              : "text-emerald-600 dark:text-emerald-400"
+          }
+          active={workbenchTab === "archive"}
+          onClick={() => {
+            setWorkbenchTab("archive");
+            setArchiveFilter(statusCounts.replied > 0 ? "replied" : "processed");
+          }}
         />
       </section>
 
-      {/* 个人开发者画像配置 */}
-      {showProfilePanel ? (
-        <Card>
-          <CardHeader>
-            <CardTitle>
-              <h2>
-                {isZh
-                  ? "我的独立开发者画像（用于 AI 打分与写信）"
-                  : "Developer Positioning Profile"}
-              </h2>
-            </CardTitle>
-            <CardDescription>
-              {isZh
-                ? "配置一次即可：AI 会根据你的技术栈和理想客户标准判断对方是否适合你，并自动带上你的作品集与签名。"
-                : "Configured once: AI uses your stack, portfolio, and criteria to score agencies and write tailored outreach emails."}
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <form onSubmit={(e) => void handleSaveProfile(e)} className="space-y-4">
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <Label htmlFor="prof-name">{isZh ? "发件人署名" : "Sender name"}</Label>
-                  <Input
-                    id="prof-name"
-                    placeholder="Alex / Xiaoming"
-                    value={profile.senderName}
-                    onChange={(e) => setProfile({ ...profile, senderName: e.target.value })}
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="prof-portfolio">
-                    {isZh ? "个人主页 / 作品集 URL" : "Portfolio URL"}
-                  </Label>
-                  <Input
-                    id="prof-portfolio"
-                    type="url"
-                    placeholder="https://chengxiaoming.dev"
-                    value={profile.portfolioUrl}
-                    onChange={(e) => setProfile({ ...profile, portfolioUrl: e.target.value })}
-                  />
-                </div>
-              </div>
-
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <Label htmlFor="prof-headline">{isZh ? "个人定位标题" : "Headline"}</Label>
-                  <Input
-                    id="prof-headline"
-                    value={profile.headline}
-                    onChange={(e) => setProfile({ ...profile, headline: e.target.value })}
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="prof-lang">
-                    {isZh ? "生成开发信默认语言" : "Outreach email language"}
-                  </Label>
-                  <select
-                    id="prof-lang"
-                    value={profile.emailLanguage}
-                    onChange={(e) =>
-                      setProfile({ ...profile, emailLanguage: e.target.value as "en" | "zh" })
-                    }
-                    className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm shadow-xs"
-                  >
-                    <option value="en">
-                      {isZh
-                        ? "英文（适合海外 Clutch 机构）"
-                        : "English (recommended for overseas agencies)"}
-                    </option>
-                    <option value="zh">{isZh ? "简体中文" : "Simplified Chinese"}</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="prof-skills">{isZh ? "核心技术栈" : "Core tech stack"}</Label>
-                <Input
-                  id="prof-skills"
-                  value={profile.skills}
-                  onChange={(e) => setProfile({ ...profile, skills: e.target.value })}
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="prof-criteria">
-                  {isZh ? "理想客户筛选标准" : "Ideal agency criteria"}
-                </Label>
-                <Textarea
-                  id="prof-criteria"
-                  rows={2}
-                  value={profile.idealClientCriteria}
-                  onChange={(e) => setProfile({ ...profile, idealClientCriteria: e.target.value })}
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="prof-sig">
-                  {isZh ? "邮件签名（可选）" : "Email signature (optional)"}
-                </Label>
-                <Textarea
-                  id="prof-sig"
-                  rows={2}
-                  placeholder={"Best,\nXiaoming\nhttps://chengxiaoming.dev"}
-                  value={profile.emailSignature}
-                  onChange={(e) => setProfile({ ...profile, emailSignature: e.target.value })}
-                />
-              </div>
-
-              <Button type="submit" size="sm" disabled={isSavingProfile}>
-                {isSavingProfile
-                  ? isZh
-                    ? "保存中…"
-                    : "Saving…"
-                  : isZh
-                    ? "保存画像设置"
-                    : "Save profile"}
-              </Button>
-            </form>
-          </CardContent>
-        </Card>
-      ) : null}
-
-      {/* 三合一线索采集面板 */}
-      <Card>
-        <CardHeader>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <CardTitle>
-                <h2>{isZh ? "1. 自动采集与导入供应商线索" : "1. Acquire Agency Leads"}</h2>
-              </CardTitle>
-              <CardDescription>
-                {isZh
-                  ? "支持官方搜索/地图 API 自动拉取、批量网址或 Apollo CSV 导入、以及 Clutch 整页一键书签，入库自动按域名去重。"
-                  : "Pull leads via search/maps APIs, upload Apollo CSVs or bulk URLs, or capture an entire Clutch directory page in one click."}
-              </CardDescription>
-            </div>
-
-            <div className="flex flex-wrap gap-1.5">
+      {/* 3. 四个按每日 SOP 划分的一级工作区 Tab */}
+      <nav
+        aria-label={isZh ? "外联工作台视图切换" : "Outreach workspace views"}
+        className="flex flex-wrap items-center justify-between gap-3 border-b pb-3"
+      >
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              {
+                id: "today",
+                icon: Send,
+                zh: `今日执行 (${statusCounts.pending + statusCounts.followUpDue})`,
+                en: `Today's Queue (${statusCounts.pending + statusCounts.followUpDue})`,
+              },
+              {
+                id: "triage",
+                icon: Filter,
+                zh: `线索初筛池 (${statusCounts.pending})`,
+                en: `Lead Triage (${statusCounts.pending})`,
+              },
+              {
+                id: "acquire",
+                icon: Bookmark,
+                zh: "采集与目录",
+                en: "Acquire & Directories",
+              },
+              {
+                id: "archive",
+                icon: Archive,
+                zh: `历史与转化 (${statusCounts.processed})`,
+                en: `Archive (${statusCounts.processed})`,
+              },
+            ] as const
+          ).map((tab) => {
+            const Icon = tab.icon;
+            return (
               <Button
+                key={tab.id}
                 type="button"
                 size="sm"
-                variant={activeTab === "discover" ? "default" : "outline"}
-                onClick={() => setActiveTab("discover")}
+                variant={workbenchTab === tab.id ? "default" : "ghost"}
+                onClick={() => setWorkbenchTab(tab.id)}
                 className="gap-1.5"
               >
-                <Globe className="size-3.5" aria-hidden="true" />
-                {isZh ? "API 自动发现" : "API Discovery"}
+                <Icon className="size-3.5" aria-hidden="true" />
+                {isZh ? tab.zh : tab.en}
               </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant={activeTab === "import" ? "default" : "outline"}
-                onClick={() => setActiveTab("import")}
-                className="gap-1.5"
-              >
-                <FileSpreadsheet className="size-3.5" aria-hidden="true" />
-                {isZh ? "批量 URL / CSV" : "Bulk URL / CSV"}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant={activeTab === "bookmarklet" ? "default" : "outline"}
-                onClick={() => setActiveTab("bookmarklet")}
-                className="gap-1.5"
-              >
-                <Bookmark className="size-3.5" aria-hidden="true" />
-                {isZh ? "Clutch 整页书签" : "Clutch Bookmarklet"}
-              </Button>
-            </div>
-          </div>
-        </CardHeader>
-
-        <CardContent>
-          {activeTab === "discover" ? (
-            <form onSubmit={(e) => void handleDiscover(e)} className="space-y-4">
-              <div className="flex flex-wrap gap-2">
-                {activeCampaignConfig.discoveryPresets.map((preset) => (
-                  <Button
-                    key={preset.query}
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setDiscoveryQuery(preset.query)}
-                  >
-                    {isZh ? preset.labelZh : preset.labelEn}
-                  </Button>
-                ))}
-              </div>
-
-              <div className="grid gap-4 sm:grid-cols-4">
-                <div className="space-y-1.5">
-                  <Label htmlFor="disc-provider">{isZh ? "发现引擎" : "Provider"}</Label>
-                  <select
-                    id="disc-provider"
-                    value={provider}
-                    onChange={(e) => setProvider(e.target.value as DiscoveryProvider)}
-                    className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm shadow-xs"
-                  >
-                    <option value="serper">
-                      Serper (Google){discoveryStatus.serper ? " ✓" : ""}
-                    </option>
-                    <option value="tavily">Tavily{discoveryStatus.tavily ? " ✓" : ""}</option>
-                    <option value="google_places">
-                      Google Places{discoveryStatus.google_places ? " ✓" : ""}
-                    </option>
-                  </select>
-                </div>
-
-                <div className="space-y-1.5 sm:col-span-2">
-                  <Label htmlFor="disc-query">{isZh ? "搜索关键词" : "Search query"}</Label>
-                  <Input
-                    id="disc-query"
-                    required
-                    value={discoveryQuery}
-                    onChange={(e) => setDiscoveryQuery(e.target.value)}
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <Label htmlFor="disc-location">{isZh ? "目标城市 / 地区" : "Location"}</Label>
-                  <Input
-                    id="disc-location"
-                    placeholder="London / New York"
-                    value={discoveryLocation}
-                    onChange={(e) => setDiscoveryLocation(e.target.value)}
-                  />
-                </div>
-              </div>
-
-              <div className="grid gap-4 sm:grid-cols-3">
-                <div className="space-y-1.5">
-                  <Label htmlFor="disc-limit">{isZh ? "单次拉取上限" : "Max results"}</Label>
-                  <Input
-                    id="disc-limit"
-                    type="number"
-                    min={5}
-                    max={30}
-                    value={discoveryLimit}
-                    onChange={(e) => setDiscoveryLimit(Number(e.target.value) || 15)}
-                  />
-                </div>
-
-                <div className="space-y-1.5 sm:col-span-2">
-                  <Label htmlFor="disc-key">
-                    {discoveryStatus[provider]
-                      ? isZh
-                        ? "临时 API Key（服务端已配置，留空即可）"
-                        : "API Key override (server key configured)"
-                      : isZh
-                        ? "API Key（暂未配置服务端环境变量，可在此临时粘贴）"
-                        : "API Key (leave empty if configured in Vercel env)"}
-                  </Label>
-                  <Input
-                    id="disc-key"
-                    type="password"
-                    autoComplete="off"
-                    placeholder={
-                      discoveryStatus[provider]
-                        ? "••••••••"
-                        : "Paste Serper / Tavily / Places key..."
-                    }
-                    value={discoveryApiKey}
-                    onChange={(e) => setDiscoveryApiKey(e.target.value)}
-                  />
-                </div>
-              </div>
-
-              <Button type="submit" disabled={isDiscovering}>
-                {isDiscovering
-                  ? isZh
-                    ? "正在发现机构…"
-                    : "Discovering…"
-                  : isZh
-                    ? "自动发现并去重入库"
-                    : "Discover & Import Leads"}
-              </Button>
-            </form>
-          ) : null}
-
-          {activeTab === "import" ? (
-            <div className="grid gap-6 lg:grid-cols-2">
-              <div className="space-y-3">
-                <Label htmlFor="bulk-urls">
-                  {isZh
-                    ? "批量粘贴机构网址（每行一个 URL，或「机构名 | URL | 邮箱」）"
-                    : "Paste agency URLs (one per line, or 'Name | URL | Email')"}
-                </Label>
-                <Textarea
-                  id="bulk-urls"
-                  rows={6}
-                  placeholder={
-                    "https://studio-alpha.co.uk\nNorth Design | https://northdesign.io | hello@northdesign.io"
-                  }
-                  value={bulkUrlsText}
-                  onChange={(e) => setBulkUrlsText(e.target.value)}
-                />
-                <Button
-                  type="button"
-                  disabled={isImporting || !bulkUrlsText.trim()}
-                  onClick={() => {
-                    void submitImport({ mode: "urls", text: bulkUrlsText }).then((ok) => {
-                      if (ok) setBulkUrlsText("");
-                    });
-                  }}
-                >
-                  {isZh ? "解析并批量入库" : "Import URLs"}
-                </Button>
-              </div>
-
-              <div className="space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <Label htmlFor="csv-import">
-                    {isZh ? "Apollo / Hunter CSV 导入" : "Apollo / Hunter CSV import"}
-                  </Label>
-                  <input
-                    type="file"
-                    accept=".csv,text/csv"
-                    onChange={(e) => void handleCsvFileChange(e)}
-                    className="text-xs text-muted-foreground file:mr-2 file:rounded file:border file:bg-muted file:px-2 file:py-1 file:text-xs"
-                  />
-                </div>
-                <Textarea
-                  id="csv-import"
-                  rows={6}
-                  placeholder={
-                    "Company,Website,Email,Location,# Employees\nStudio Beta,https://studiobeta.com,hi@studiobeta.com,Berlin,12"
-                  }
-                  value={csvText}
-                  onChange={(e) => setCsvText(e.target.value)}
-                />
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={isImporting || !csvText.trim()}
-                  onClick={() => {
-                    void submitImport({ mode: "csv", csv: csvText }).then((ok) => {
-                      if (ok) setCsvText("");
-                    });
-                  }}
-                >
-                  {isZh ? "导入 CSV 线索" : "Import CSV"}
-                </Button>
-              </div>
-            </div>
-          ) : null}
-
-          {activeTab === "bookmarklet" ? (
-            <div className="space-y-4">
-              <div className="rounded-lg border bg-muted/20 p-4 text-sm">
-                <p className="font-medium">
-                  {isZh
-                    ? "Clutch 列表页「整页一键采集」用法（3 步）："
-                    : "3-step Clutch Directory Capture:"}
-                </p>
-                <ol className="mt-2 list-decimal space-y-1 pl-5 text-muted-foreground">
-                  <li>
-                    {isZh
-                      ? "把下方蓝色按钮直接拖到浏览器「书签栏」（或点击右侧复制脚本手动新建书签）。"
-                      : "Drag the button below to your browser bookmarks bar (or copy the script into a bookmark)."}
-                  </li>
-                  <li>
-                    {isZh
-                      ? "在浏览器打开 Clutch 榜单页（例如 https://clutch.co/agencies/digital-design）或任意设计机构官网。"
-                      : "Open a Clutch directory page or any agency homepage in your browser."}
-                  </li>
-                  <li>
-                    {isZh
-                      ? "点一下书签：自动提取整页所有机构官网外链与地区/人数，跳转回本页一键确认入库！"
-                      : "Click the bookmark: it extracts all agency links on that page and opens ClientFlow to import them."}
-                  </li>
-                </ol>
-                <p className="mt-2 text-xs text-muted-foreground">
-                  {isZh
-                    ? "提示：采集前建议先关闭当前页的浏览器自动翻译以保留英文原名；导入时会自动比对 Foxmail 已发送记录并跳过已联系过的机构；重复采集同一列表页会自动补全缺失地区且不产生重复记录。"
-                    : "Tip: disable browser auto-translation before capturing to keep original agency names; imports automatically match Foxmail Sent history and skip already-contacted agencies while enriching missing locations."}
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-3">
-                <a
-                  ref={setBookmarkletLinkNode}
-                  href="#bookmarklet"
-                  onClick={(e) => e.preventDefault()}
-                  className="inline-flex cursor-grab items-center gap-1.5 rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground shadow-xs"
-                >
-                  <Bookmark className="size-4" aria-hidden="true" />
-                  {isZh ? "采集本页机构到 ClientFlow" : "Capture Agencies to ClientFlow"}
-                </a>
-
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    if (navigator.clipboard?.writeText) {
-                      void navigator.clipboard.writeText(bookmarkletCode);
-                      setBookmarkletCopied(true);
-                      setTimeout(() => setBookmarkletCopied(false), 1800);
-                    }
-                  }}
-                  className="gap-1.5"
-                >
-                  {bookmarkletCopied ? (
-                    <Check className="size-3.5 text-emerald-600" aria-hidden="true" />
-                  ) : (
-                    <Copy className="size-3.5" aria-hidden="true" />
-                  )}
-                  {isZh ? "复制书签脚本代码" : "Copy bookmarklet code"}
-                </Button>
-              </div>
-            </div>
-          ) : null}
-        </CardContent>
-      </Card>
-
-      {/* 线索池、AI 批量评估与 Foxmail 发信区 */}
-      <section className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-1">
-            <h2 className="text-xl font-semibold tracking-tight">
-              {isZh ? "2. AI 适配度评估与 Foxmail 发信池" : "2. AI Fit Scoring & Foxmail Queue"}
-            </h2>
-            <p className="text-xs text-muted-foreground">
-              {serverAiConfigured
-                ? isZh
-                  ? "已连接个人正式版 AI 接口：将自动抓取机构官网、提取邮箱并撰写定制开发信。"
-                  : "Server AI key active: scrapes each agency site, extracts emails, and writes tailored pitches."
-                : isZh
-                  ? "当前未配置 AI_API_KEY，将自动使用内置启发式评估器（也可点击右侧临时填入 BYOK Key）。"
-                  : "No server AI_API_KEY configured — using heuristic evaluator (or configure BYOK on the right)."}
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {sentRecords.length > 0 ? (
-              <span className="rounded-full border bg-muted/40 px-2.5 py-1 text-[11px] text-muted-foreground tabular-nums">
-                {isZh
-                  ? `已同步 ${sentRecords.length} 条防重记录`
-                  : `${sentRecords.length} sent guarded`}
-              </span>
-            ) : null}
-
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={isSyncingImap}
-              onClick={() => void handleSyncImap()}
-              className="gap-1.5"
-            >
-              <RefreshCw
-                className={cn("size-3.5", isSyncingImap && "animate-spin")}
-                aria-hidden="true"
-              />
-              {isSyncingImap
-                ? isZh
-                  ? "同步已发送中…"
-                  : "Syncing Sent…"
-                : isZh
-                  ? "同步 Foxmail 已发送 (IMAP)"
-                  : "Sync Sent (IMAP)"}
-            </Button>
-
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => setShowImapSettings((prev) => !prev)}
-              className="gap-1.5"
-            >
-              <Settings2 className="size-3.5" aria-hidden="true" />
-              {isZh ? "IMAP 设置" : "IMAP Settings"}
-            </Button>
-
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => setShowAiByok((prev) => !prev)}
-            >
-              {isZh ? "AI Key (BYOK)" : "AI Key (BYOK)"}
-            </Button>
-
-            <Button
-              type="button"
-              size="sm"
-              disabled={batchProgress !== null || pendingEvaluateLeads.length === 0}
-              onClick={() => void handleBatchEvaluate()}
-              className="gap-1.5"
-            >
-              <Sparkles className="size-3.5" aria-hidden="true" />
-              {batchProgress
-                ? isZh
-                  ? `批量评估中 (${batchProgress.current}/${batchProgress.total})…`
-                  : `Evaluating (${batchProgress.current}/${batchProgress.total})…`
-                : isZh
-                  ? `批量 AI 评估待处理 (${pendingEvaluateLeads.length})`
-                  : `Batch Evaluate (${pendingEvaluateLeads.length})`}
-            </Button>
-          </div>
+            );
+          })}
         </div>
 
-        {showImapSettings ? (
-          <Card size="sm">
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm">
-                {isZh
-                  ? "IMAP 只读连接配置（核对 Foxmail 真实「已发送」文件夹）"
-                  : "Read-Only IMAP Settings (Sent Folder Sync & Live Guard)"}
-              </CardTitle>
-              <CardDescription className="text-xs">
-                {serverImapConfigured
-                  ? isZh
-                    ? "服务端已配置 OUTREACH_IMAP_* 环境变量，可直接点「同步 Foxmail 已发送」；若需临时切换其他邮箱，可在下方覆盖。"
-                    : "Server OUTREACH_IMAP_* env vars are active. Leave fields empty or fill below to override for this session."
-                  : isZh
-                    ? "仅以 IMAP EXAMINE 只读模式扫描收件人、主题与日期（绝不读取邮件正文）。QQ/Foxmail/163 邮箱请填写「IMAP 授权码」而非登录密码（仅存当前页面内存）。"
-                    : "Uses strict read-only EXAMINE mode (metadata only, never reads email body). Enter your IMAP app password / auth code in session memory."}
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              <div className="flex flex-wrap gap-1.5">
-                {IMAP_PRESETS.map((preset) => (
-                  <Button
-                    key={preset.host}
-                    type="button"
-                    size="sm"
-                    variant={imapHost === preset.host ? "default" : "outline"}
-                    onClick={() => {
-                      setImapHost(preset.host);
-                      setImapPort(preset.port);
-                    }}
-                  >
-                    {isZh ? preset.labelZh : preset.labelEn}
-                  </Button>
-                ))}
-              </div>
+        {workbenchTab !== "acquire" ? (
+          <div className="relative w-full sm:w-64">
+            <Search
+              className="pointer-events-none absolute top-2.5 left-2.5 size-4 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <Input
+              aria-label={isZh ? "搜索机构或域名" : "Search agencies"}
+              placeholder={isZh ? "搜索机构名、域名或邮箱..." : "Search agency, domain, email..."}
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="h-9 pl-8"
+            />
+          </div>
+        ) : null}
+      </nav>
 
-              <div className="grid gap-3 sm:grid-cols-5">
-                <div className="space-y-1 sm:col-span-2">
-                  <Label htmlFor="imap-host">{isZh ? "IMAP 服务器" : "IMAP Host"}</Label>
-                  <Input
-                    id="imap-host"
-                    value={imapHost}
-                    onChange={(e) => setImapHost(e.target.value)}
-                    placeholder="imap.qq.com"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor="imap-port">{isZh ? "端口" : "Port"}</Label>
-                  <Input
-                    id="imap-port"
-                    type="number"
-                    value={imapPort}
-                    onChange={(e) => setImapPort(Number(e.target.value) === 143 ? 143 : 993)}
-                  />
-                </div>
-                <div className="space-y-1 sm:col-span-2">
-                  <Label htmlFor="imap-user">{isZh ? "邮箱账号" : "Email Address"}</Label>
-                  <Input
-                    id="imap-user"
-                    type="email"
-                    value={imapUser}
-                    onChange={(e) => setImapUser(e.target.value)}
-                    placeholder="contact@chengxiaoming.dev"
-                  />
-                </div>
-              </div>
-
-              <div className="grid gap-3 sm:grid-cols-3">
-                <div className="space-y-1 sm:col-span-2">
-                  <Label htmlFor="imap-pass">
-                    {isZh ? "IMAP 授权码 / 应用密码（仅内存）" : "IMAP Auth Code / App Password"}
-                  </Label>
-                  <Input
-                    id="imap-pass"
-                    type="password"
-                    autoComplete="off"
-                    value={imapPass}
-                    onChange={(e) => setImapPass(e.target.value)}
-                    placeholder="••••••••"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor="imap-sent-box">
-                    {isZh ? "已发送文件夹名（可选，默认自动探测）" : "Sent Folder (optional)"}
-                  </Label>
-                  <Input
-                    id="imap-sent-box"
-                    value={imapSentMailbox}
-                    onChange={(e) => setImapSentMailbox(e.target.value)}
-                    placeholder={isZh ? "留空自动探测 \\Sent" : "Auto-detect \\Sent"}
-                  />
-                </div>
-              </div>
-
+      {/* ==================== TAB 1: 今日执行（Master-Detail 左右分栏） ==================== */}
+      {workbenchTab === "today" ? (
+        <section className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               <Button
                 type="button"
                 size="sm"
-                disabled={isSyncingImap}
-                onClick={() => void handleSyncImap()}
+                variant={todaySubQueue === "ready_to_send" ? "default" : "outline"}
+                onClick={() => setTodaySubQueue("ready_to_send")}
+                className="h-8 text-xs"
               >
-                {isSyncingImap
-                  ? isZh
-                    ? "正在只读扫描…"
-                    : "Scanning Sent…"
-                  : isZh
-                    ? "立即只读同步已发送邮件"
-                    : "Sync Sent Mailbox Now"}
+                {isZh
+                  ? `待发首封 (${statusCounts.pending})`
+                  : `Ready to send (${statusCounts.pending})`}
               </Button>
-            </CardContent>
-          </Card>
-        ) : null}
+              <Button
+                type="button"
+                size="sm"
+                variant={todaySubQueue === "follow_up" ? "default" : "outline"}
+                onClick={() => setTodaySubQueue("follow_up")}
+                className="h-8 gap-1 text-xs"
+              >
+                <Clock className="size-3.5" aria-hidden="true" />
+                {isZh
+                  ? `到期跟进 (${statusCounts.followUpDue})`
+                  : `Follow-up due (${statusCounts.followUpDue})`}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={todaySubQueue === "linkedin" ? "default" : "outline"}
+                onClick={() => setTodaySubQueue("linkedin")}
+                className="h-8 gap-1 text-xs"
+              >
+                <MessageSquarePlus className="size-3.5" aria-hidden="true" />
+                {isZh
+                  ? `LinkedIn 协同 (${statusCounts.linkedInEligible})`
+                  : `LinkedIn (${statusCounts.linkedInEligible})`}
+              </Button>
+            </div>
 
-        {showAiByok ? (
-          <Card size="sm">
-            <CardContent className="grid gap-3 pt-4 sm:grid-cols-3">
-              <div className="space-y-1">
-                <Label htmlFor="outreach-ai-key">
-                  {isZh ? "AI API Key（仅内存）" : "AI API Key"}
-                </Label>
-                <Input
-                  id="outreach-ai-key"
-                  type="password"
-                  placeholder="sk-..."
-                  value={aiApiKey}
-                  onChange={(e) => setAiApiKey(e.target.value)}
-                />
+            {todaySubQueue === "ready_to_send" ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={filterHasEmail ? "secondary" : "outline"}
+                  onClick={() => setFilterHasEmail((prev) => !prev)}
+                  className="h-7 px-2.5 text-xs"
+                >
+                  {isZh
+                    ? `已有邮箱 (${statusCounts.hasEmail})`
+                    : `Has email (${statusCounts.hasEmail})`}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={filterPersonalEmail ? "secondary" : "outline"}
+                  onClick={() => setFilterPersonalEmail((prev) => !prev)}
+                  className="h-7 px-2.5 text-xs"
+                >
+                  {isZh
+                    ? `仅个人邮箱 (${statusCounts.personalEmail})`
+                    : `Personal email (${statusCounts.personalEmail})`}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={filterStrongFit ? "secondary" : "outline"}
+                  onClick={() => setFilterStrongFit((prev) => !prev)}
+                  className="h-7 px-2.5 text-xs"
+                >
+                  {isZh
+                    ? `高匹配推荐 (${statusCounts.highFit})`
+                    : `Strong fit (${statusCounts.highFit})`}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={filterSendNow ? "secondary" : "outline"}
+                  onClick={() => setFilterSendNow((prev) => !prev)}
+                  className="h-7 px-2.5 text-xs"
+                >
+                  {nowMs !== null
+                    ? isZh
+                      ? `适合现在发 (${sendNowIds.size})`
+                      : `Send now (${sendNowIds.size})`
+                    : isZh
+                      ? "适合现在发"
+                      : "Send now"}
+                </Button>
+                {pendingEvaluateLeads.length > 0 ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={batchProgress !== null}
+                    onClick={() => void handleBatchEvaluate()}
+                    className="h-7 gap-1 px-2.5 text-xs"
+                  >
+                    <Sparkles className="size-3" aria-hidden="true" />
+                    {batchProgress
+                      ? isZh
+                        ? `评估中 (${batchProgress.current}/${batchProgress.total})`
+                        : `Evaluating (${batchProgress.current}/${batchProgress.total})`
+                      : isZh
+                        ? `批量 AI 评估待处理 (${pendingEvaluateLeads.length})`
+                        : `Batch Evaluate (${pendingEvaluateLeads.length})`}
+                  </Button>
+                ) : null}
               </div>
-              <div className="space-y-1">
-                <Label htmlFor="outreach-ai-url">Base URL (HTTPS)</Label>
-                <Input
-                  id="outreach-ai-url"
-                  value={aiBaseUrl}
-                  onChange={(e) => setAiBaseUrl(e.target.value)}
-                />
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor="outreach-ai-model">{isZh ? "模型名称" : "Model"}</Label>
-                <Input
-                  id="outreach-ai-model"
-                  value={aiModel}
-                  onChange={(e) => setAiModel(e.target.value)}
-                />
-              </div>
-            </CardContent>
-          </Card>
-        ) : null}
+            ) : null}
+          </div>
 
-        {/* 筛选与搜索栏 */}
-        <div className="space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+          {todayQueueLeads.length === 0 ? (
+            <Card>
+              <CardContent className="space-y-3 py-10 text-center text-sm text-muted-foreground">
+                <p>
+                  {scopedLeads.length === 0 &&
+                  otherCampaignLeadsCount > 0 &&
+                  campaignScope === "active"
+                    ? isZh
+                      ? `当前「${activeCampaignConfig.shortLabelZh}」战役暂无线索（其他战役共有 ${otherCampaignLeadsCount} 条线索）。`
+                      : `No leads in "${activeCampaignConfig.shortLabelEn}" yet (${otherCampaignLeadsCount} leads in other campaigns).`
+                    : leads.length === 0
+                      ? isZh
+                        ? "暂无线索。点击右上角「采集线索」前往官方垂直目录或导入 Apollo CSV 开始首批外联。"
+                        : "No leads yet. Click Acquire to capture from vertical directories or import an Apollo CSV."
+                      : hiddenSearchMatchCount > 0
+                        ? isZh
+                          ? `当前待处理列表中未找到匹配项，但在已隐藏的历史记录中有 ${hiddenSearchMatchCount} 条匹配。`
+                          : `No pending leads match your search, but ${hiddenSearchMatchCount} archived lead(s) match.`
+                        : todaySubQueue === "ready_to_send" &&
+                            !searchQuery.trim() &&
+                            !filterHasEmail &&
+                            !filterPersonalEmail &&
+                            !filterStrongFit &&
+                            !filterSendNow &&
+                            statusCounts.pending === 0 &&
+                            statusCounts.processed > 0
+                          ? isZh
+                            ? `当前批次线索已全部处理完成（已自动隐藏 ${statusCounts.processed} 条已发送 / 已跳过 / 已回复 / 已转客户记录），可直接采集下一批新客户。`
+                            : `All leads in this batch are done (${statusCounts.processed} processed leads hidden). Ready for your next batch.`
+                          : isZh
+                            ? "当前队列下暂无匹配线索。"
+                            : "No leads in this queue right now."}
+                </p>
+
+                <div className="flex flex-wrap justify-center gap-2">
+                  {scopedLeads.length === 0 &&
+                  otherCampaignLeadsCount > 0 &&
+                  campaignScope === "active" ? (
+                    <>
+                      <Button type="button" size="sm" onClick={() => setWorkbenchTab("acquire")}>
+                        {isZh ? "去采集本战役线索" : "Acquire for this campaign"}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setCampaignScope("all")}
+                      >
+                        {isZh
+                          ? `查看全部战役 (${leads.length})`
+                          : `Show all campaigns (${leads.length})`}
+                      </Button>
+                    </>
+                  ) : null}
+
+                  {hiddenSearchMatchCount > 0 ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setWorkbenchTab("archive");
+                        setArchiveFilter("processed");
+                      }}
+                    >
+                      {isZh
+                        ? `查看历史记录中的匹配项 (${hiddenSearchMatchCount})`
+                        : `View matches in Archive (${hiddenSearchMatchCount})`}
+                    </Button>
+                  ) : null}
+
+                  {todaySubQueue === "ready_to_send" &&
+                  !searchQuery.trim() &&
+                  statusCounts.pending === 0 &&
+                  statusCounts.processed > 0 ? (
+                    <>
+                      <Button type="button" size="sm" onClick={() => setWorkbenchTab("acquire")}>
+                        {isZh ? "采集下一批新客户" : "Acquire next batch"}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setWorkbenchTab("archive");
+                          setArchiveFilter("processed");
+                        }}
+                      >
+                        {isZh
+                          ? `查看已处理记录 (${statusCounts.processed})`
+                          : `View Archive (${statusCounts.processed})`}
+                      </Button>
+                    </>
+                  ) : null}
+                </div>
+              </CardContent>
+            </Card>
+          ) : (
+            <div className="grid items-start gap-4 lg:grid-cols-[340px_minmax(0,1fr)]">
+              {/* 左侧高密度队列列表 */}
+              <div className="overflow-hidden rounded-xl border bg-card">
+                <div className="flex items-center justify-between border-b bg-muted/30 px-3 py-2 text-xs">
+                  <span className="font-medium text-muted-foreground tabular-nums">
+                    {isZh
+                      ? `队列 ${selectedTodayIndex + 1} / ${todayQueueLeads.length}`
+                      : `Lead ${selectedTodayIndex + 1} of ${todayQueueLeads.length}`}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={selectedTodayIndex <= 0}
+                      onClick={() => {
+                        const prevLead = todayQueueLeads[selectedTodayIndex - 1];
+                        if (prevLead) setSelectedLeadId(prevLead.id);
+                      }}
+                      className="h-6 px-1.5 text-xs"
+                      aria-label={isZh ? "上一家" : "Previous lead"}
+                    >
+                      <ChevronLeft className="size-3.5" aria-hidden="true" />
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={selectedTodayIndex >= todayQueueLeads.length - 1}
+                      onClick={() => {
+                        const nextLead = todayQueueLeads[selectedTodayIndex + 1];
+                        if (nextLead) setSelectedLeadId(nextLead.id);
+                      }}
+                      className="h-6 px-1.5 text-xs"
+                      aria-label={isZh ? "下一家" : "Next lead"}
+                    >
+                      <ChevronRight className="size-3.5" aria-hidden="true" />
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="max-h-[720px] divide-y overflow-y-auto">
+                  {todayQueueLeads.map((lead) => {
+                    const isSelected = selectedTodayLead?.id === lead.id;
+                    const email = lead.contactEmail?.trim();
+                    const emailRole = email ? isRoleBasedEmail(email) : false;
+                    const isSendNow = sendNowIds.has(lead.id);
+                    const liState = getLinkedInSynergyState(lead, todayIsoDate);
+
+                    return (
+                      <button
+                        key={lead.id}
+                        type="button"
+                        onClick={() => setSelectedLeadId(lead.id)}
+                        className={cn(
+                          "flex w-full flex-col gap-1.5 px-3 py-2.5 text-left transition-colors hover:bg-muted/40",
+                          isSelected && "bg-primary/5 ring-1 ring-primary/30 ring-inset",
+                        )}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="line-clamp-1 text-sm font-medium text-foreground">
+                            {lead.companyName}
+                          </span>
+                          {lead.fitScore !== null ? (
+                            <span
+                              className={cn(
+                                "shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-semibold tabular-nums",
+                                lead.fitVerdict === "strong_fit"
+                                  ? "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-200"
+                                  : lead.fitVerdict === "possible_fit"
+                                    ? "border-sky-200 bg-sky-50 text-sky-800 dark:border-sky-900 dark:bg-sky-950 dark:text-sky-200"
+                                    : "border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-900 dark:bg-rose-950 dark:text-rose-200",
+                              )}
+                            >
+                              {lead.fitScore}
+                            </span>
+                          ) : (
+                            <span className="shrink-0 rounded-full border bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                              {isZh ? "待评" : "New"}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                          <span className="truncate">{lead.normalizedDomain}</span>
+                          {email ? (
+                            <span
+                              className={cn(
+                                "inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10px] font-medium",
+                                emailRole
+                                  ? "bg-amber-100/80 text-amber-800 dark:bg-amber-950 dark:text-amber-200"
+                                  : "bg-emerald-100/80 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200",
+                              )}
+                            >
+                              <Mail className="size-2.5" aria-hidden="true" />
+                              {emailRole ? (isZh ? "通用" : "Role") : isZh ? "个人" : "Direct"}
+                            </span>
+                          ) : (
+                            <span className="rounded bg-muted px-1 py-0.5 text-[10px]">
+                              {isZh ? "缺邮箱" : "No email"}
+                            </span>
+                          )}
+                          {todaySubQueue === "ready_to_send" && isSendNow ? (
+                            <span className="rounded bg-emerald-50 px-1 py-0.5 text-[10px] text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                              {isZh ? "适合现在发" : "Send now"}
+                            </span>
+                          ) : null}
+                          {todaySubQueue === "linkedin" ? (
+                            <span
+                              className={cn(
+                                "rounded px-1 py-0.5 text-[10px]",
+                                liState === "due_now"
+                                  ? "bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-200"
+                                  : "bg-muted text-muted-foreground",
+                              )}
+                            >
+                              {liState === "due_now"
+                                ? isZh
+                                  ? "满24h优先"
+                                  : "Ready >24h"
+                                : isZh
+                                  ? "建议次日加"
+                                  : "Tomorrow"}
+                            </span>
+                          ) : null}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 右侧专注写信与操作区 */}
+              <div>
+                {selectedTodayLead ? (
+                  <OutreachLeadCard
+                    key={selectedTodayLead.id}
+                    lead={selectedTodayLead}
+                    sentRecords={sentRecords}
+                    nowMs={nowMs}
+                    userTimeZone={userTimeZone}
+                    emailLanguage={profile.emailLanguage}
+                    emailSignature={profile.emailSignature}
+                    forceExpanded={true}
+                    highlightLinkedIn={todaySubQueue === "linkedin"}
+                    isEvaluating={evaluatingIds.has(selectedTodayLead.id)}
+                    onEvaluate={async (leadId) => {
+                      await evaluateSingleLead(leadId, true);
+                    }}
+                    onPatch={handlePatchLead}
+                    onConvert={handleConvertLead}
+                    onDelete={handleDeleteLead}
+                    onCheckDuplicate={handleCheckDuplicate}
+                    onRecordFoxmailLaunch={handleRecordFoxmailLaunch}
+                    onNotice={(text) => setNotice({ variant: "default", text })}
+                  />
+                ) : null}
+              </div>
+            </div>
+          )}
+        </section>
+      ) : null}
+
+      {/* ==================== TAB 2: 线索初筛池（批量 AI 评估 + 导出 Apollo / Instantly CSV） ==================== */}
+      {workbenchTab === "triage" ? (
+        <section className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-muted/20 p-3">
             <div className="flex flex-wrap items-center gap-1.5">
               {(
                 [
                   {
-                    id: "pending",
-                    zh: `待处理 (${statusCounts.pending})`,
-                    en: `Pending (${statusCounts.pending})`,
-                  },
-                  {
-                    id: "follow_up_due",
-                    zh: `待跟进 (${statusCounts.followUpDue})`,
-                    en: `Follow-up due (${statusCounts.followUpDue})`,
-                  },
-                  {
-                    id: "has_email",
-                    zh: `已有邮箱 (${statusCounts.hasEmail})`,
-                    en: `Has email (${statusCounts.hasEmail})`,
-                  },
-                  {
-                    id: "high_fit",
-                    zh: `高匹配推荐 (${statusCounts.highFit})`,
-                    en: `Strong fit (${statusCounts.highFit})`,
-                  },
-                  {
-                    id: "send_now",
-                    zh: nowMs !== null ? `适合现在发送 (${sendNowIds.size})` : "适合现在发送",
-                    en:
-                      nowMs !== null ? `Best to send now (${sendNowIds.size})` : "Best to send now",
+                    id: "all_pending",
+                    zh: `全部待处理 (${statusCounts.pending})`,
+                    en: `All pending (${statusCounts.pending})`,
                   },
                   {
                     id: "new",
                     zh: `待评估 (${statusCounts.newCount})`,
                     en: `New (${statusCounts.newCount})`,
+                  },
+                  {
+                    id: "missing_personal_email",
+                    zh: `缺个人邮箱待补 (${statusCounts.missingPersonalEmail})`,
+                    en: `Needs personal email (${statusCounts.missingPersonalEmail})`,
+                  },
+                  {
+                    id: "low_fit",
+                    zh: `低分待清理 <60 (${statusCounts.lowFit})`,
+                    en: `Low fit <60 (${statusCounts.lowFit})`,
                   },
                   {
                     id: "evaluated",
@@ -1904,231 +2002,326 @@ export function OutreachWorkbench({
                   key={item.id}
                   type="button"
                   size="sm"
-                  variant={statusFilter === item.id ? "default" : "outline"}
-                  onClick={() => setStatusFilter(item.id)}
-                >
-                  {isZh ? item.zh : item.en}
-                </Button>
-              ))}
-
-              {statusCounts.processed > 0 || showProcessedFilters ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={showProcessedFilters ? "secondary" : "ghost"}
-                  onClick={() => {
-                    if (showProcessedFilters) {
-                      setShowProcessedFilters(false);
-                      if (PROCESSED_FILTER_SET.has(statusFilter)) {
-                        setStatusFilter("pending");
-                      }
-                    } else {
-                      setShowProcessedFilters(true);
-                      setStatusFilter("processed");
-                    }
-                  }}
-                  className="gap-1.5 text-muted-foreground hover:text-foreground"
-                >
-                  {showProcessedFilters ? (
-                    <Eye className="size-3.5" aria-hidden="true" />
-                  ) : (
-                    <EyeOff className="size-3.5" aria-hidden="true" />
-                  )}
-                  {showProcessedFilters
-                    ? isZh
-                      ? `隐藏已处理 (${statusCounts.processed})`
-                      : `Hide processed (${statusCounts.processed})`
-                    : isZh
-                      ? `已隐藏已处理 (${statusCounts.processed})`
-                      : `Hidden processed (${statusCounts.processed})`}
-                </Button>
-              ) : null}
-            </div>
-
-            <div className="relative w-full sm:w-64">
-              <Search
-                className="pointer-events-none absolute top-2.5 left-2.5 size-4 text-muted-foreground"
-                aria-hidden="true"
-              />
-              <Input
-                aria-label={isZh ? "搜索机构或域名" : "Search agencies"}
-                placeholder={isZh ? "搜索机构名、域名或邮箱..." : "Search agency, domain, email..."}
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="pl-8"
-              />
-            </div>
-          </div>
-
-          {showProcessedFilters ? (
-            <div className="flex flex-wrap items-center gap-1.5 rounded-lg border bg-muted/30 px-3 py-2">
-              <span className="mr-1 text-xs font-medium text-muted-foreground">
-                {isZh ? "已处理记录（默认隐藏）：" : "Processed leads (hidden by default):"}
-              </span>
-              {(
-                [
-                  {
-                    id: "processed",
-                    zh: `全部已处理 (${statusCounts.processed})`,
-                    en: `All processed (${statusCounts.processed})`,
-                  },
-                  {
-                    id: "sent",
-                    zh: `已发送 (${statusCounts.sent})`,
-                    en: `Sent (${statusCounts.sent})`,
-                  },
-                  {
-                    id: "replied",
-                    zh: `已回复 (${statusCounts.replied})`,
-                    en: `Replied (${statusCounts.replied})`,
-                  },
-                  {
-                    id: "bounced",
-                    zh: `已退信 (${statusCounts.bounced})`,
-                    en: `Bounced (${statusCounts.bounced})`,
-                  },
-                  {
-                    id: "converted",
-                    zh: `已转客户 (${statusCounts.converted})`,
-                    en: `Converted (${statusCounts.converted})`,
-                  },
-                  {
-                    id: "skipped",
-                    zh: `已跳过 (${statusCounts.skipped})`,
-                    en: `Skipped (${statusCounts.skipped})`,
-                  },
-                  {
-                    id: "all",
-                    zh: `全部含待处理 (${statusCounts.total})`,
-                    en: `All including pending (${statusCounts.total})`,
-                  },
-                ] as const
-              ).map((item) => (
-                <Button
-                  key={item.id}
-                  type="button"
-                  size="sm"
-                  variant={statusFilter === item.id ? "default" : "outline"}
-                  onClick={() => setStatusFilter(item.id)}
+                  variant={triageFilter === item.id ? "default" : "outline"}
+                  onClick={() => setTriageFilter(item.id)}
                   className="h-7 px-2.5 text-xs"
                 >
                   {isZh ? item.zh : item.en}
                 </Button>
               ))}
             </div>
-          ) : null}
-        </div>
 
-        {filteredLeads.length === 0 ? (
-          <Card>
-            <CardContent className="space-y-3 py-10 text-center text-sm text-muted-foreground">
-              <p>
-                {leads.length === 0
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                disabled={batchProgress !== null || pendingEvaluateLeads.length === 0}
+                onClick={() => void handleBatchEvaluate()}
+                className="h-8 gap-1.5 text-xs"
+              >
+                <Sparkles className="size-3.5" aria-hidden="true" />
+                {batchProgress
                   ? isZh
-                    ? "暂无线索。请在上方使用「API 自动发现」、CSV 导入或 Clutch 整页书签添加首批设计机构。"
-                    : "No leads yet. Use API Discovery, CSV import, or the Clutch Bookmarklet above to add agencies."
-                  : hiddenSearchMatchCount > 0
-                    ? isZh
-                      ? `当前待处理列表中未找到匹配项，但在已隐藏的已处理记录中有 ${hiddenSearchMatchCount} 条匹配。`
-                      : `No pending leads match your search, but ${hiddenSearchMatchCount} processed lead(s) match.`
-                    : !searchQuery.trim() &&
-                        !PROCESSED_FILTER_SET.has(statusFilter) &&
-                        statusCounts.pending === 0 &&
-                        statusCounts.processed > 0
-                      ? isZh
-                        ? `当前批次线索已全部处理完成（已自动隐藏 ${statusCounts.processed} 条已发送 / 已跳过 / 已回复 / 已转客户记录），可直接导入下一批新客户。`
-                        : `All leads in this batch are done (${statusCounts.processed} sent / skipped / replied / converted leads are hidden). Ready to import your next batch.`
-                      : isZh
-                        ? "当前筛选条件下暂无匹配的线索。"
-                        : "No leads match your current filter."}
-              </p>
+                    ? `批量评估中 (${batchProgress.current}/${batchProgress.total})…`
+                    : `Evaluating (${batchProgress.current}/${batchProgress.total})…`
+                  : isZh
+                    ? `批量 AI 评估 (${pendingEvaluateLeads.length})`
+                    : `Batch Evaluate (${pendingEvaluateLeads.length})`}
+              </Button>
 
-              {hiddenSearchMatchCount > 0 ? (
-                <div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => {
-                      setShowProcessedFilters(true);
-                      setStatusFilter("processed");
-                    }}
-                  >
-                    {isZh
-                      ? `查看已处理中的匹配项 (${hiddenSearchMatchCount})`
-                      : `View matches in processed (${hiddenSearchMatchCount})`}
-                  </Button>
-                </div>
-              ) : !searchQuery.trim() &&
-                !PROCESSED_FILTER_SET.has(statusFilter) &&
-                statusCounts.pending === 0 &&
-                statusCounts.processed > 0 ? (
-                <div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => {
-                      setShowProcessedFilters(true);
-                      setStatusFilter("processed");
-                    }}
-                  >
-                    {isZh
-                      ? `查看已处理记录 (${statusCounts.processed})`
-                      : `View processed leads (${statusCounts.processed})`}
-                  </Button>
-                </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={apolloExportCandidates.length === 0}
+                onClick={handleExportApolloCsv}
+                className="h-8 gap-1.5 text-xs"
+              >
+                <Download className="size-3.5" aria-hidden="true" />
+                {isZh
+                  ? `导出 Apollo 补查 CSV (${apolloExportCandidates.length})`
+                  : `Apollo CSV (${apolloExportCandidates.length})`}
+              </Button>
+
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={instantlyExportCandidates.length === 0}
+                onClick={handleExportInstantlyCsv}
+                className="h-8 gap-1.5 text-xs"
+              >
+                <Download className="size-3.5" aria-hidden="true" />
+                {isZh
+                  ? `导出 Instantly 发信 CSV (${instantlyExportCandidates.length})`
+                  : `Instantly CSV (${instantlyExportCandidates.length})`}
+              </Button>
+
+              {lowFitPendingLeads.length > 0 ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={isBulkSkippingLowFit}
+                  onClick={() => void handleBulkSkipLowFit()}
+                  className="h-8 text-xs text-rose-700 hover:text-rose-800 dark:text-rose-300"
+                >
+                  {isBulkSkippingLowFit
+                    ? isZh
+                      ? "跳过中…"
+                      : "Skipping…"
+                    : isZh
+                      ? `一键跳过低分 (${lowFitPendingLeads.length})`
+                      : `Skip low fit (${lowFitPendingLeads.length})`}
+                </Button>
               ) : null}
-            </CardContent>
-          </Card>
-        ) : (
-          <div className="space-y-3">
-            {filteredLeads.map((lead) => (
-              <OutreachLeadCard
-                key={lead.id}
-                lead={lead}
-                sentRecords={sentRecords}
-                nowMs={nowMs}
-                userTimeZone={userTimeZone}
-                emailLanguage={profile.emailLanguage}
-                emailSignature={profile.emailSignature}
-                isEvaluating={evaluatingIds.has(lead.id)}
-                onEvaluate={async (leadId) => {
-                  await evaluateSingleLead(leadId, true);
-                }}
-                onPatch={handlePatchLead}
-                onConvert={handleConvertLead}
-                onDelete={handleDeleteLead}
-                onCheckDuplicate={handleCheckDuplicate}
-                onRecordFoxmailLaunch={handleRecordFoxmailLaunch}
-                onNotice={(text) => setNotice({ variant: "default", text })}
-              />
+            </div>
+          </div>
+
+          {triageLeads.length === 0 ? (
+            <Card>
+              <CardContent className="space-y-3 py-10 text-center text-sm text-muted-foreground">
+                <p>
+                  {hiddenSearchMatchCount > 0
+                    ? isZh
+                      ? `初筛池中未找到匹配项，但在已隐藏的历史记录中有 ${hiddenSearchMatchCount} 条匹配。`
+                      : `No pending leads match, but ${hiddenSearchMatchCount} archived lead(s) match.`
+                    : isZh
+                      ? "当前初筛条件下暂无待处理线索。"
+                      : "No leads match this triage filter."}
+                </p>
+                {hiddenSearchMatchCount > 0 ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setWorkbenchTab("archive");
+                      setArchiveFilter("processed");
+                    }}
+                  >
+                    {isZh
+                      ? `查看历史记录中的匹配项 (${hiddenSearchMatchCount})`
+                      : `View matches in Archive (${hiddenSearchMatchCount})`}
+                  </Button>
+                ) : null}
+              </CardContent>
+            </Card>
+          ) : (
+            <div className="space-y-3">
+              {triageLeads.map((lead) => (
+                <OutreachLeadCard
+                  key={lead.id}
+                  lead={lead}
+                  sentRecords={sentRecords}
+                  nowMs={nowMs}
+                  userTimeZone={userTimeZone}
+                  emailLanguage={profile.emailLanguage}
+                  emailSignature={profile.emailSignature}
+                  isEvaluating={evaluatingIds.has(lead.id)}
+                  onEvaluate={async (leadId) => {
+                    await evaluateSingleLead(leadId, true);
+                  }}
+                  onPatch={handlePatchLead}
+                  onConvert={handleConvertLead}
+                  onDelete={handleDeleteLead}
+                  onCheckDuplicate={handleCheckDuplicate}
+                  onRecordFoxmailLaunch={handleRecordFoxmailLaunch}
+                  onNotice={(text) => setNotice({ variant: "default", text })}
+                />
+              ))}
+            </div>
+          )}
+        </section>
+      ) : null}
+
+      {/* ==================== TAB 3: 采集与垂直目录 ==================== */}
+      {workbenchTab === "acquire" ? (
+        <OutreachAcquirePanel
+          isZh={isZh}
+          activeCampaignConfig={activeCampaignConfig}
+          discoveryStatus={discoveryStatus}
+          provider={provider}
+          discoveryQuery={discoveryQuery}
+          discoveryLocation={discoveryLocation}
+          discoveryLimit={discoveryLimit}
+          discoveryApiKey={discoveryApiKey}
+          isDiscovering={isDiscovering}
+          onProviderChange={setProvider}
+          onDiscoveryQueryChange={setDiscoveryQuery}
+          onDiscoveryLocationChange={setDiscoveryLocation}
+          onDiscoveryLimitChange={setDiscoveryLimit}
+          onDiscoveryApiKeyChange={setDiscoveryApiKey}
+          onDiscoverSubmit={handleDiscover}
+          bulkUrlsText={bulkUrlsText}
+          csvText={csvText}
+          isImporting={isImporting}
+          onBulkUrlsTextChange={setBulkUrlsText}
+          onCsvTextChange={setCsvText}
+          onCsvFileChange={handleCsvFileChange}
+          onSubmitImport={submitImport}
+          bookmarkletCode={bookmarkletCode}
+          setBookmarkletLinkNode={setBookmarkletLinkNode}
+        />
+      ) : null}
+
+      {/* ==================== TAB 4: 历史与转化 ==================== */}
+      {workbenchTab === "archive" ? (
+        <section className="space-y-4">
+          <div className="flex flex-wrap items-center gap-1.5 rounded-xl border bg-muted/20 p-3">
+            {(
+              [
+                {
+                  id: "processed",
+                  zh: `全部已处理 (${statusCounts.processed})`,
+                  en: `All processed (${statusCounts.processed})`,
+                },
+                {
+                  id: "replied",
+                  zh: `已回复 (${statusCounts.replied})`,
+                  en: `Replied (${statusCounts.replied})`,
+                },
+                {
+                  id: "sent",
+                  zh: `已发送 (${statusCounts.sent})`,
+                  en: `Sent (${statusCounts.sent})`,
+                },
+                {
+                  id: "bounced",
+                  zh: `已退信 (${statusCounts.bounced})`,
+                  en: `Bounced (${statusCounts.bounced})`,
+                },
+                {
+                  id: "converted",
+                  zh: `已转客户 (${statusCounts.converted})`,
+                  en: `Converted (${statusCounts.converted})`,
+                },
+                {
+                  id: "skipped",
+                  zh: `已跳过 (${statusCounts.skipped})`,
+                  en: `Skipped (${statusCounts.skipped})`,
+                },
+                {
+                  id: "all",
+                  zh: `全部含待处理 (${statusCounts.total})`,
+                  en: `All (${statusCounts.total})`,
+                },
+              ] as const
+            ).map((item) => (
+              <Button
+                key={item.id}
+                type="button"
+                size="sm"
+                variant={archiveFilter === item.id ? "default" : "outline"}
+                onClick={() => setArchiveFilter(item.id)}
+                className="h-7 px-2.5 text-xs"
+              >
+                {isZh ? item.zh : item.en}
+              </Button>
             ))}
           </div>
-        )}
-      </section>
+
+          {archiveLeads.length === 0 ? (
+            <Card>
+              <CardContent className="py-10 text-center text-sm text-muted-foreground">
+                {isZh ? "当前历史筛选条件下暂无线索记录。" : "No archived leads match this filter."}
+              </CardContent>
+            </Card>
+          ) : (
+            <div className="space-y-3">
+              {archiveLeads.map((lead) => (
+                <OutreachLeadCard
+                  key={lead.id}
+                  lead={lead}
+                  sentRecords={sentRecords}
+                  nowMs={nowMs}
+                  userTimeZone={userTimeZone}
+                  emailLanguage={profile.emailLanguage}
+                  emailSignature={profile.emailSignature}
+                  isEvaluating={evaluatingIds.has(lead.id)}
+                  onEvaluate={async (leadId) => {
+                    await evaluateSingleLead(leadId, true);
+                  }}
+                  onPatch={handlePatchLead}
+                  onConvert={handleConvertLead}
+                  onDelete={handleDeleteLead}
+                  onCheckDuplicate={handleCheckDuplicate}
+                  onRecordFoxmailLaunch={handleRecordFoxmailLaunch}
+                  onNotice={(text) => setNotice({ variant: "default", text })}
+                />
+              ))}
+            </div>
+          )}
+        </section>
+      ) : null}
+
+      {/* 右侧设置抽屉（开发者画像 / IMAP / AI BYOK） */}
+      <OutreachSettingsDrawer
+        open={settingsOpen}
+        activeTab={settingsTab}
+        onTabChange={setSettingsTab}
+        onClose={() => setSettingsOpen(false)}
+        isZh={isZh}
+        profile={profile}
+        onProfileChange={setProfile}
+        isSavingProfile={isSavingProfile}
+        onSaveProfile={handleSaveProfile}
+        serverImapConfigured={serverImapConfigured}
+        isSyncingImap={isSyncingImap}
+        imapHost={imapHost}
+        imapPort={imapPort}
+        imapUser={imapUser}
+        imapPass={imapPass}
+        imapSentMailbox={imapSentMailbox}
+        onImapHostChange={setImapHost}
+        onImapPortChange={setImapPort}
+        onImapUserChange={setImapUser}
+        onImapPassChange={setImapPass}
+        onImapSentMailboxChange={setImapSentMailbox}
+        onSyncImap={handleSyncImap}
+        serverAiConfigured={serverAiConfigured}
+        aiApiKey={aiApiKey}
+        aiBaseUrl={aiBaseUrl}
+        aiModel={aiModel}
+        onAiApiKeyChange={setAiApiKey}
+        onAiBaseUrlChange={setAiBaseUrl}
+        onAiModelChange={setAiModel}
+      />
     </div>
   );
 }
 
-function StatCard({
+function ActionStatCard({
   label,
   value,
-  tone,
   hint,
+  tone,
+  active,
+  onClick,
 }: {
   label: string;
   value: number;
-  tone?: string;
   hint?: string;
+  tone?: string;
+  active?: boolean;
+  onClick: () => void;
 }) {
   return (
-    <Card size="sm">
-      <CardHeader>
-        <CardDescription>{label}</CardDescription>
-        <CardTitle className={cn("text-2xl font-semibold tabular-nums", tone)}>{value}</CardTitle>
-        {hint ? <p className="text-[11px] text-muted-foreground tabular-nums">{hint}</p> : null}
-      </CardHeader>
-    </Card>
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn(
+        "rounded-xl text-left transition-all focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+        active && "ring-2 ring-primary/40",
+      )}
+    >
+      <Card size="sm" className="h-full hover:border-primary/40">
+        <CardHeader className="pb-2">
+          <CardDescription>{label}</CardDescription>
+          <CardTitle className={cn("text-2xl font-semibold tabular-nums", tone)}>{value}</CardTitle>
+          {hint ? <p className="text-[11px] text-muted-foreground tabular-nums">{hint}</p> : null}
+        </CardHeader>
+      </Card>
+    </button>
   );
 }

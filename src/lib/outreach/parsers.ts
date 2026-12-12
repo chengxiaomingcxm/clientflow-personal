@@ -52,6 +52,17 @@ const DIRECTORY_AND_SOCIAL_DOMAINS = new Set([
   "apple.com",
   "apps.apple.com",
   "play.google.com",
+  // 垂直行业伙伴目录与名录站点（避免误将目录自身域名当成客户入库）
+  "make.com",
+  "n8n.io",
+  "zapier.com",
+  "xero.com",
+  "intuit.com",
+  "wcaworld.com",
+  "ncbfaa.org",
+  "bifa.org",
+  "jctrans.com",
+  "apollo.io",
 ]);
 
 const EMAIL_PATTERN = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/;
