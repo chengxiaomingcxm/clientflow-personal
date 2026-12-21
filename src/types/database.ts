@@ -268,6 +268,9 @@ export type Database = {
           status: SubscriptionStatus;
           stripe_customer_id: string | null;
           stripe_subscription_id: string | null;
+          stripe_sub_created: number;
+          stripe_event_created: number;
+          stripe_event_rank: number;
           current_period_end: string | null;
           cancel_at_period_end: boolean;
           created_at: string;
@@ -279,6 +282,9 @@ export type Database = {
           status?: SubscriptionStatus;
           stripe_customer_id?: string | null;
           stripe_subscription_id?: string | null;
+          stripe_sub_created?: number;
+          stripe_event_created?: number;
+          stripe_event_rank?: number;
           current_period_end?: string | null;
           cancel_at_period_end?: boolean;
           created_at?: string;
@@ -290,6 +296,9 @@ export type Database = {
           status?: SubscriptionStatus;
           stripe_customer_id?: string | null;
           stripe_subscription_id?: string | null;
+          stripe_sub_created?: number;
+          stripe_event_created?: number;
+          stripe_event_rank?: number;
           current_period_end?: string | null;
           cancel_at_period_end?: boolean;
           created_at?: string;

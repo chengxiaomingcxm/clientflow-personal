@@ -73,6 +73,32 @@ describeWithDatabase("profile lifecycle", () => {
     await admin.query("delete from auth.users");
   });
 
+  it("keeps the latest subscription across late and duplicate Stripe events", async () => {
+    await insertAuthUser(USER_A, "billing@example.com");
+    const sync = (id: string, created: number, event: number, rank: number, status: string) =>
+      admin.query(
+        `update public.subscriptions set stripe_subscription_id=$2, stripe_sub_created=$3,
+         stripe_event_created=$4, stripe_event_rank=$5, status=$6 where user_id=$1`,
+        [USER_A, id, created, event, rank, status],
+      );
+    await sync("sub_a", 10, 30, 2, "past_due");
+    await sync("sub_a", 10, 20, 1, "active");
+    expect((await admin.query("select status from public.subscriptions")).rows[0].status).toBe(
+      "past_due",
+    );
+    await sync("sub_a", 10, 30, 3, "canceled");
+    await sync("sub_a", 10, 30, 2, "active");
+    expect((await admin.query("select status from public.subscriptions")).rows[0].status).toBe(
+      "canceled",
+    );
+    await sync("sub_b", 40, 41, 1, "active");
+    await sync("sub_a", 10, 50, 3, "canceled");
+    expect(
+      (await admin.query("select stripe_subscription_id from public.subscriptions")).rows[0]
+        .stripe_subscription_id,
+    ).toBe("sub_b");
+  });
+
   describe("creating a profile from sign-up", () => {
     it("creates the profile in the same transaction as the auth user", async () => {
       await insertAuthUser(USER_A, "owner-a@example.com", { full_name: "Ada Lovelace" });

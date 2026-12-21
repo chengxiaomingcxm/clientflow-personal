@@ -10,6 +10,9 @@ vi.mock("@/lib/billing/stripe", async (importOriginal) => {
   return {
     ...actual,
     getStripeClient: () => ({
+      subscriptions: {
+        retrieve: async () => ({ created: 100, status: "active", cancel_at_period_end: false }),
+      },
       webhooks: {
         constructEvent: constructEventMock,
       },
@@ -128,6 +131,7 @@ describe("POST /api/stripe/webhook", () => {
 
     constructEventMock.mockReturnValue({
       id: "evt_checkout_1",
+      created: 120,
       type: "checkout.session.completed",
       data: {
         object: {
@@ -155,6 +159,9 @@ describe("POST /api/stripe/webhook", () => {
       stripe_customer_id: "cus_test_123",
       stripe_subscription_id: "sub_test_456",
       cancel_at_period_end: false,
+      stripe_sub_created: 100,
+      stripe_event_created: 120,
+      stripe_event_rank: 1,
     });
   });
 

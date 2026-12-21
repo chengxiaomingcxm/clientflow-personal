@@ -69,8 +69,12 @@ function toBillingInvoice(row: InvoiceRow): BillingInvoice {
  * 读取当前用户的订阅状态。
  * 若尚未推送 V1.5 迁移或无订阅行，则安全回落为 `free` 套餐，绝不阻断现有业务。
  */
-export async function getUserSubscription(userId: string): Promise<AccountSubscription> {
+export async function getUserSubscription(
+  userId: string,
+  strict = false,
+): Promise<AccountSubscription> {
   if (!isPublicEnvConfigured()) {
+    if (strict) throw new Error("Billing storage unavailable");
     return DEFAULT_SUBSCRIPTION;
   }
 
@@ -84,12 +88,14 @@ export async function getUserSubscription(userId: string): Promise<AccountSubscr
       .eq("user_id", userId)
       .maybeSingle();
 
+    if (strict && error) throw error;
     if (error || !data) {
       return DEFAULT_SUBSCRIPTION;
     }
 
     return toAccountSubscription(data as SubscriptionRow);
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     return DEFAULT_SUBSCRIPTION;
   }
 }

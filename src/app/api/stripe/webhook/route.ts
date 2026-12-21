@@ -88,14 +88,18 @@ export async function POST(request: Request) {
             ? session.subscription
             : (session.subscription?.id ?? null);
 
-        if (userId) {
+        if (userId && subscriptionId) {
+          const current = await stripe.subscriptions.retrieve(subscriptionId);
           const { error: upsertError } = await admin.from("subscriptions").upsert({
             user_id: userId,
-            plan,
-            status: "active",
+            plan: current.status === "canceled" ? "free" : plan,
+            status: mapStripeSubscriptionStatus(current.status),
+            stripe_sub_created: current.created,
+            stripe_event_created: event.created,
+            stripe_event_rank: 1,
             stripe_customer_id: customerId,
             stripe_subscription_id: subscriptionId,
-            cancel_at_period_end: false,
+            cancel_at_period_end: current.cancel_at_period_end,
           });
 
           if (upsertError) {
@@ -135,6 +139,9 @@ export async function POST(request: Request) {
             status: mappedStatus,
             stripe_customer_id: customerId,
             stripe_subscription_id: sub.id,
+            stripe_sub_created: sub.created,
+            stripe_event_created: event.created,
+            stripe_event_rank: event.type === "customer.subscription.deleted" ? 3 : 2,
             current_period_end: currentPeriodEnd,
             cancel_at_period_end: sub.cancel_at_period_end,
           });
@@ -153,6 +160,9 @@ export async function POST(request: Request) {
               plan: resolvedPlan,
               status: mappedStatus,
               stripe_subscription_id: sub.id,
+              stripe_sub_created: sub.created,
+              stripe_event_created: event.created,
+              stripe_event_rank: event.type === "customer.subscription.deleted" ? 3 : 2,
               current_period_end: currentPeriodEnd,
               cancel_at_period_end: sub.cancel_at_period_end,
             })

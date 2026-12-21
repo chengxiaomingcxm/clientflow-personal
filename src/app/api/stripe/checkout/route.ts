@@ -51,32 +51,46 @@ export async function POST(request: Request) {
   }
 
   try {
-    const subscription = await getUserSubscription(auth.user.id);
+    const subscription = await getUserSubscription(auth.user.id, true);
+    if (
+      subscription.status !== "canceled" &&
+      (subscription.stripeSubscriptionId || subscription.plan !== "free")
+    ) {
+      return NextResponse.json(
+        { error: "Manage your existing subscription in the billing portal." },
+        { status: 409 },
+      );
+    }
     const origin = resolveAppOrigin(request.headers.get("origin"));
 
-    const session = await stripe.checkout.sessions.create({
-      mode: "subscription",
-      line_items: [{ price: priceId, quantity: 1 }],
-      client_reference_id: auth.user.id,
-      ...(subscription.stripeCustomerId
-        ? { customer: subscription.stripeCustomerId }
-        : auth.user.email
-          ? { customer_email: auth.user.email }
-          : {}),
-      metadata: {
-        userId: auth.user.id,
-        plan: parsed.data.plan,
-      },
-      subscription_data: {
+    const session = await stripe.checkout.sessions.create(
+      {
+        mode: "subscription",
+        line_items: [{ price: priceId, quantity: 1 }],
+        client_reference_id: auth.user.id,
+        ...(subscription.stripeCustomerId
+          ? { customer: subscription.stripeCustomerId }
+          : auth.user.email
+            ? { customer_email: auth.user.email }
+            : {}),
         metadata: {
           userId: auth.user.id,
           plan: parsed.data.plan,
         },
+        subscription_data: {
+          metadata: {
+            userId: auth.user.id,
+            plan: parsed.data.plan,
+          },
+        },
+        success_url: `${origin}/billing?checkout=success`,
+        cancel_url: `${origin}/billing?checkout=canceled`,
+        allow_promotion_codes: true,
       },
-      success_url: `${origin}/billing?checkout=success`,
-      cancel_url: `${origin}/billing?checkout=canceled`,
-      allow_promotion_codes: true,
-    });
+      {
+        idempotencyKey: `checkout:${auth.user.id}:${subscription.stripeSubscriptionId ?? "new"}:${Math.floor(Date.now() / 3600000)}`,
+      },
+    );
 
     if (!session.url) {
       return NextResponse.json({ error: "Unable to create checkout session." }, { status: 502 });
