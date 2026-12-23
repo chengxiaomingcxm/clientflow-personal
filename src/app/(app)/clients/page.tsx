@@ -1,3 +1,4 @@
+import { directoryEnabled } from "@/lib/directory/feature";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
@@ -48,6 +49,11 @@ async function ClientsView({ user }: { user: AuthenticatedUser }) {
           <p className="text-muted-foreground">{messages.clients.subtitle}</p>
         </div>
 
+        {directoryEnabled() && (
+          <Link className={buttonVariants({ variant: "outline" })} href="/clients/directory">
+            企业名录 · OTI
+          </Link>
+        )}
         <Link href="/clients/new" className={cn(buttonVariants())}>
           {messages.clients.newClient}
         </Link>

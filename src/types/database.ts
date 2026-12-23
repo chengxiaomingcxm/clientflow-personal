@@ -581,6 +581,7 @@ export type Database = {
     };
     Views: { [_ in never]: never };
     Functions: {
+      directory_request: { Args: { payload: Json }; Returns: Json };
       commit_ai_intake: {
         Args: {
           p_idempotency_key: string;

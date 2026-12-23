@@ -64,3 +64,8 @@ CLAUDE.md
 
 # Local demo video exports (host via GitHub release/issue assets instead of Git history)
 /docs/demo/
+
+# Private directory workbooks
+*.xlsx
+*.xlsm
+.oti-cache/
