@@ -90,3 +90,21 @@ it("distinguishes an exhausted empty search from a failed page", async () => {
   expect(failed.state).toBe("failed");
   expect(failed.retryUrls).toHaveLength(1);
 });
+
+it("prioritizes location pages and keeps same-domain department alternatives", async () => {
+  const { findContactAndAboutLinks } = await import("@/lib/outreach/scraper");
+  const { directoryEmails } = await import("@/lib/directory/public-site");
+  const site = "https://www.djpowers.com";
+  const links = findContactAndAboutLinks(
+    '<a href="/about">About</a><a href="/services">Services</a><a href="/locations.php">Locations</a>',
+    site,
+    true,
+  );
+  expect(links[0]).toBe(site + "/locations.php");
+  expect(
+    directoryEmails(
+      '<a href="mailto:transeas.djp@djpowers.com">NVOCC</a> noreply@djpowers.com unrelated@third.test',
+      site,
+    ),
+  ).toEqual(["transeas.djp@djpowers.com"]);
+});

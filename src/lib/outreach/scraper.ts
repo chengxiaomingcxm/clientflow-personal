@@ -215,8 +215,13 @@ function addIfCleanEmail(raw: string, target: Set<string>): void {
   target.add(candidate);
 }
 
-export function findContactAndAboutLinks(html: string, baseUrl: string): string[] {
+export function findContactAndAboutLinks(
+  html: string,
+  baseUrl: string,
+  directory = false,
+): string[] {
   const baseHost = new URL(baseUrl).hostname.toLowerCase();
+  const preferred = new Set<string>();
   const links = new Set<string>();
   const hrefPattern = /<a[^>]+href=["']([^"']+)["'][^>]*>/gi;
   let match: RegExpExecArray | null;
@@ -229,19 +234,29 @@ export function findContactAndAboutLinks(html: string, baseUrl: string): string[
       const resolved = new URL(rawHref, baseUrl);
       if (resolved.hostname.toLowerCase() !== baseHost) continue;
       if (
+        directory &&
+        /(?:contact|locations?|offices?)/i.test(resolved.pathname) &&
+        isPublicWebsiteUrl(resolved.href)
+      ) {
+        resolved.hash = "";
+        if (resolved.href !== baseUrl) preferred.add(resolved.href);
+        if (preferred.size >= 2) break;
+        continue;
+      }
+      if (
         !/(contact|about|studio|team|leadership|services|work-with-us)/i.test(resolved.pathname)
       ) {
         continue;
       }
       if (!isPublicWebsiteUrl(resolved.toString())) continue;
       links.add(resolved.toString());
-      if (links.size >= 2) break;
+      if (!directory && links.size >= 2) break;
     } catch {
       continue;
     }
   }
 
-  return Array.from(links);
+  return [...preferred, ...links].slice(0, 2);
 }
 
 /**

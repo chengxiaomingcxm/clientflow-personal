@@ -136,7 +136,7 @@ export async function step(
     return;
   }
   const kind = url ? "site" : "search";
-  const token = url ? "site:v2:" + url : "search:" + qs[t.round];
+  const token = url ? "site:v3:" + url : "search:" + qs[t.round];
   const reservation = (await request("reserve", { kind, token })) as {
     cached: Finding["pages"] | Awaited<ReturnType<typeof visitSite>> | null;
     blocked?: boolean;

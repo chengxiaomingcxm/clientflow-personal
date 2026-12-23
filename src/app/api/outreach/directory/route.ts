@@ -89,8 +89,8 @@ export async function POST(req: Request) {
           "访问失败",
         ]),
         candidate: z.unknown(),
-        email: z.string().optional(),
-        source: z.string().optional(),
+        email: z.string().trim().optional(),
+        source: z.string().trim().optional(),
         error: z.string().optional(),
       })
       .safeParse(p.review);

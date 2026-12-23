@@ -17,7 +17,10 @@ const groups = [
 ];
 type Option = { email: string; source: string };
 function role(email: string) {
-  return email.toLowerCase().split("@")[0];
+  return email
+    .toLowerCase()
+    .split("@")[0]
+    .split(/[._+-]/)[0];
 }
 export function isBusinessEmail(email: string) {
   return email.includes("@") && groups.some((group) => group.includes(role(email)));

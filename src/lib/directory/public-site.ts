@@ -1,4 +1,4 @@
-import { isBusinessEmail } from "./email-priority";
+import { isBusinessEmail, sameSite } from "./email-priority";
 import "server-only";
 import { lookup } from "node:dns/promises";
 import http from "node:http";
@@ -13,6 +13,16 @@ import {
   findContactAndAboutLinks,
 } from "@/lib/outreach/scraper";
 
+export function directoryEmails(html: string, url: string) {
+  return extractEmailsFromHtml(html).filter(
+    (address) =>
+      isBusinessEmail(address) ||
+      (sameSite(address, url) &&
+        !/^(?:no[._-]?reply|do[._-]?not[._-]?reply|postmaster|abuse|privacy|webmaster|careers?|jobs?|hr)(?:[.@_+-])/i.test(
+          address,
+        )),
+  );
+}
 export function allowedSite(url: URL) {
   return (
     !url.port &&
@@ -95,7 +105,7 @@ export async function visitSite(input: string, emails: boolean) {
   }
   const home = await page(root);
   const pages = [home];
-  for (const link of findContactAndAboutLinks(home.html, home.url)) {
+  for (const link of findContactAndAboutLinks(home.html, home.url, true)) {
     try {
       pages.push(await page(new URL(link)));
     } catch {
@@ -110,6 +120,6 @@ export async function visitSite(input: string, emails: boolean) {
       : extractVisibleText(p.html)
           .slice(0, 24000)
           .replace(/[\w.+-]+@[\w.-]+/g, "[邮箱]"),
-    emails: extractEmailsFromHtml(p.html).filter(isBusinessEmail),
+    emails: directoryEmails(p.html, p.url),
   }));
 }

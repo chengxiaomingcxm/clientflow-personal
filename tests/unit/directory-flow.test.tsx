@@ -65,10 +65,13 @@ it("keeps a failed save, then advances through three companies without waiting f
           items,
           review: items,
           status: { status: "done", tasks },
-          emails: [
-            { email: "sales@" + key + ".example.org", source: "https://example.org" },
-            { email: "info@other.example.org", source: "https://example.org/contact" },
-          ],
+          emails:
+            key === "OTI-2"
+              ? []
+              : [
+                  { email: "sales@" + key + ".example.org", source: "https://example.org" },
+                  { email: "info@other.example.org", source: "https://example.org/contact" },
+                ],
         } as Record<string, unknown>
       )[op],
     );
@@ -79,9 +82,24 @@ it("keeps a failed save, then advances through three companies without waiting f
   for (const n of [1, 2, 3]) {
     await screen.findByDisplayValue("https://OTI-" + n + ".example.org");
     fireEvent.click(screen.getByText("确认官网并查找邮箱"));
-    await screen.findByDisplayValue("info@other.example.org");
-    await screen.findByDisplayValue("https://example.org/contact");
-    expect(screen.getByRole("alert")).toBeTruthy();
+    if (n === 2) {
+      await screen.findByText(/未发现公开商务邮箱/);
+      const email = screen.getByLabelText("公开商务邮箱");
+      const source = screen.getByLabelText(/邮箱来源网址/);
+      const submit = screen.getByText("确认邮箱并继续");
+      fireEvent.change(email, { target: { value: " transeas.djp@djpowers.com " } });
+      fireEvent.click(submit);
+      expect(document.activeElement).toBe(source);
+      expect(screen.getByText(/还需要邮箱来源网址/)).toBeTruthy();
+      fireEvent.change(source, { target: { value: "http://localhost" } });
+      fireEvent.click(submit);
+      expect(screen.getByText(/请填写以 https/)).toBeTruthy();
+      fireEvent.change(source, { target: { value: " https://www.djpowers.com/locations.php " } });
+    } else {
+      await screen.findByDisplayValue("info@other.example.org");
+      await screen.findByDisplayValue("https://example.org/contact");
+      expect(screen.getByRole("alert")).toBeTruthy();
+    }
     fireEvent.click(screen.getByText("确认邮箱并继续"));
     if (n === 1) {
       await screen.findByText("保存失败");
@@ -89,5 +107,9 @@ it("keeps a failed save, then advances through three companies without waiting f
     }
   }
   await waitFor(() => expect(screen.getByText("本批已处理完毕")).toBeTruthy());
+  expect(items[1].review).toMatchObject({
+    email: "transeas.djp@djpowers.com",
+    source: "https://www.djpowers.com/locations.php",
+  });
   expect((screen.getByLabelText("切换企业") as HTMLSelectElement).value).toBe("2");
 });

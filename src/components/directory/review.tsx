@@ -1,5 +1,7 @@
-import { rankEmails, sameSite } from "@/lib/directory/email-priority";
-import { useState } from "react";
+import { z } from "zod";
+import { isPublicWebsiteUrl } from "@/lib/outreach/parsers";
+import { isBusinessEmail, rankEmails, sameSite } from "@/lib/directory/email-priority";
+import { useState, useRef, useId } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -91,13 +93,44 @@ export function ReviewPanel({
             freight: false,
           }),
   );
-  const [draft, setDraft] = useState<{ email: string; source: string }>();
+  const [draft, setDraft] = useState<{ email: string; source: string; explicitSource?: boolean }>();
+  const mailRef = useRef<HTMLInputElement>(null),
+    sourceRef = useRef<HTMLInputElement>(null);
+  const hintId = useId();
   const ranked = rankEmails(emailOptions, candidate.url);
-  const { email, source } = draft ??
-    ranked[0] ?? {
+  const { email, source: storedSource } = draft ??
+    ranked.find((o) => isBusinessEmail(o.email)) ?? {
       email: r?.email || candidate.email || "",
       source: r?.source || (simulated ? candidate.evidence : ""),
     };
+  const source =
+    storedSource ||
+    (!draft?.explicitSource &&
+      ranked.find((o) => o.email.toLowerCase() === email.trim().toLowerCase())?.source) ||
+    "";
+  const validEmail = z.email().safeParse(email.trim()).success;
+  const validSource =
+    isPublicWebsiteUrl(source.trim()) && !new URL(source.trim()).hostname.endsWith(".invalid");
+  const hint = simulated
+    ? ""
+    : !email.trim()
+      ? "请选择或填写公开商务邮箱"
+      : !validEmail
+        ? "请检查邮箱格式"
+        : !source.trim()
+          ? "还需要邮箱来源网址。请粘贴显示该邮箱的页面链接。"
+          : !validSource
+            ? "请填写以 https:// 或 http:// 开头的公开网页地址"
+            : "";
+  function changeEmail(value: string) {
+    const found = ranked.find((o) => o.email.toLowerCase() === value.trim().toLowerCase());
+    setDraft({
+      email: value,
+      source: found?.source ?? (draft?.explicitSource ? source : ""),
+      explicitSource: !found && draft?.explicitSource,
+    });
+  }
+  const [showAll, setShowAll] = useState(false);
   const [note, setNote] = useState("");
   const result = score(c, candidate);
   function decide(decision: string) {
@@ -113,11 +146,15 @@ export function ReviewPanel({
       !window.confirm("已有候选或手填邮箱，仍要标记无公开邮箱并继续吗？")
     )
       return;
+    if (decision === "已确认邮箱" && hint) {
+      (validEmail ? sourceRef : mailRef).current?.focus();
+      return;
+    }
     save({
       candidate,
       decision,
-      email: decision === noEmail ? "" : email,
-      source: decision === noEmail ? "" : source,
+      email: decision === noEmail ? "" : email.trim(),
+      source: decision === noEmail ? "" : source.trim(),
       error: note,
     });
   }
@@ -204,11 +241,13 @@ export function ReviewPanel({
                   </Button>
                 )}
               </div>
-              <p role="status">{mailStatus}</p>
-              {!draft && ranked.length > 0 && (
+              {(!email.trim() ||
+                mailStatus === "正在查找公开邮箱…" ||
+                mailStatus?.includes("失败")) && <p role="status">{mailStatus}</p>}
+              {!draft && email && ranked.length > 0 && (
                 <p className="font-medium text-primary">已按优先级自动选择 {email}</p>
               )}
-              {!simulated && email.includes("@") && !sameSite(email, candidate.url) && (
+              {!simulated && validEmail && !sameSite(email.trim(), candidate.url) && (
                 <p
                   role="alert"
                   className="rounded-md border border-destructive p-2 text-destructive"
@@ -216,9 +255,9 @@ export function ReviewPanel({
                   邮箱域名与官网不同，请核实该邮箱属于这家企业后再确认。
                 </p>
               )}
-              {ranked.length > 1 && (
+              {(ranked.length > 1 || (ranked.length === 1 && (draft || !email))) && (
                 <div className="flex flex-wrap gap-2">
-                  {ranked.map((o) => (
+                  {(showAll ? ranked : ranked.slice(0, 4)).map((o) => (
                     <Button
                       key={o.email + o.source}
                       aria-pressed={email === o.email}
@@ -230,30 +269,74 @@ export function ReviewPanel({
                       {o.email}
                     </Button>
                   ))}
+                  {ranked.length > 4 && (
+                    <Button variant="ghost" onClick={() => setShowAll(!showAll)}>
+                      {showAll ? "收起" : "查看全部 " + ranked.length + " 个候选"}
+                    </Button>
+                  )}
                 </div>
               )}
               <label className="block">
                 公开商务邮箱
                 <Input
                   readOnly={simulated}
+                  ref={mailRef}
+                  aria-describedby={hintId}
+                  autoComplete="off"
                   value={email}
-                  onChange={(e) => setDraft({ email: e.target.value, source })}
+                  onChange={(e) => changeEmail(e.target.value)}
                 />
               </label>
-              <label>
-                邮箱来源网址
+              <label className="block">
+                邮箱来源网址（必填）
                 <Input
                   readOnly={simulated}
+                  ref={sourceRef}
+                  aria-describedby={hintId}
+                  placeholder="https://…/contact"
                   value={source}
-                  onChange={(e) => setDraft({ email, source: e.target.value })}
+                  onChange={(e) =>
+                    setDraft({ email, source: e.target.value, explicitSource: true })
+                  }
                 />
               </label>
-              <Button
-                disabled={!simulated && (!email.trim() || !source.trim())}
-                onClick={() => decide("已确认邮箱")}
-              >
-                确认邮箱并继续
-              </Button>{" "}
+              {!simulated && (
+                <div className="space-y-2">
+                  <p
+                    id={hintId}
+                    role="status"
+                    className={
+                      hint ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground"
+                    }
+                  >
+                    {hint || "请核对邮箱和来源网址"}
+                  </p>
+                  {!source.trim() && (
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        variant="outline"
+                        onClick={() =>
+                          setDraft({ email, source: candidate.url, explicitSource: true })
+                        }
+                      >
+                        邮箱在官网首页
+                      </Button>
+                      {candidate.evidence && candidate.evidence !== candidate.url && (
+                        <Button
+                          variant="outline"
+                          title={candidate.evidence}
+                          onClick={() =>
+                            setDraft({ email, source: candidate.evidence, explicitSource: true })
+                          }
+                        >
+                          邮箱在官网证据页
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+              <Button onClick={() => decide("已确认邮箱")}>确认邮箱并继续</Button>{" "}
               {r.decision === noEmail ? (
                 <p>已标记无公开邮箱，找到后可补录。</p>
               ) : (
