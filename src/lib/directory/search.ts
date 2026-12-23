@@ -82,6 +82,7 @@ export function evaluate(
       const points = score(c, candidate).total;
       const position = p.text.search(/freight|NVOCC|forwarding|ocean cargo|contact/i);
       return {
+        page: p.url,
         candidate,
         points,
         snippet: p.text.slice(Math.max(0, position - 65), Math.max(0, position) + 150),
@@ -91,7 +92,7 @@ export function evaluate(
   return {
     candidate: results[0].candidate,
     points: results[0].points,
-    pages: pages.map((p) => p.url),
+    pages: results.map((p) => p.page),
     snippets: results.map((p) => p.snippet),
     time: pages[0].collectedAt ?? new Date().toISOString(),
   };
@@ -103,7 +104,16 @@ export async function step(
   c: Company,
   t: Task,
   request: (op: string, args: object) => Promise<unknown>,
+  timing?: (name: string, ms: number) => void,
 ) {
+  async function measure<T>(name: string, work: () => Promise<T>) {
+    const start = performance.now();
+    try {
+      return await work();
+    } finally {
+      timing?.(name, performance.now() - start);
+    }
+  }
   const qs = queries(c);
   const url = t.queue[0];
   if (!url && t.round >= qs.length) {
@@ -126,7 +136,7 @@ export async function step(
     if (url) {
       const pages =
         (reservation.cached as Awaited<ReturnType<typeof visitSite>>) ||
-        (await visitSite(url, false));
+        (await measure("website", () => visitSite(url, false)));
       if (!reservation.cached) await request("cache", { token, result: pages });
       t.findings.push(evaluate(c, url, pages));
       t.findings.sort((a, b) => b.points - a.points);
@@ -135,11 +145,13 @@ export async function step(
     } else {
       let urls = reservation.cached as string[] | null;
       if (!urls) {
-        const result = await discoverAgencyLeads({
-          provider: "serper",
-          query: qs[t.round],
-          maxResults: 5,
-        });
+        const result = await measure("serper", () =>
+          discoverAgencyLeads({
+            provider: "serper",
+            query: qs[t.round],
+            maxResults: 5,
+          }),
+        );
         if (!result.ok) throw Error(result.message);
         urls = result.leads
           .map((l) => new URL(l.websiteUrl))
@@ -165,6 +177,8 @@ export async function step(
       return;
     }
   }
-  if (!t.queue.length && (t.round >= qs.length || t.findings[0]?.points >= 80))
+  const best = t.findings[0];
+  if (best?.points >= 80 && !score(c, best.candidate).conflicts.length) t.queue = [];
+  if (!t.queue.length && (t.round >= qs.length || best?.points >= 80))
     t.state = t.findings.length ? "待复核" : t.error ? "failed" : "未找到";
 }

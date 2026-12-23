@@ -38,21 +38,32 @@ export async function POST(req: Request) {
   if (!input.success) return new Response(null, { status: 400 });
   const { op, batch, key } = input.data;
   const owner = user.user.id;
+  const timings: string[] = [];
+  const record = (name: string, ms: number) => {
+    timings.push(name + ";dur=" + ms.toFixed(1));
+  };
+  function response(data: unknown) {
+    return Response.json(data, { headers: { "Server-Timing": timings.join(", ") } });
+  }
   async function rpc(action: string, params: object = {}) {
+    const start = performance.now();
     const { data, error } = await db!.rpc("oti_step", {
       owner_id: owner,
       bid: batch,
       payload: { op: action, ...params } as Json,
     });
+    record(action, performance.now() - start);
     if (error) throw Error("操作失败");
     return data;
   }
   try {
     if (["status", "pause", "cancel"].includes(op)) return Response.json(await rpc(op));
+    const readStart = performance.now();
     const client = await createServerSupabaseClient();
     const { data, error } = await client.rpc("directory_request", {
       payload: { op: "items", batch },
     });
+    record("items", performance.now() - readStart);
     if (error || !Array.isArray(data)) throw Error();
     const items = (data as unknown as Item[]).filter((i) => !i.undone);
     if (op === "emails") {
@@ -60,8 +71,10 @@ export async function POST(req: Request) {
         (i) => i.snapshot.key === key && i.applied && i.review?.decision === "已确认官网",
       );
       if (!item?.review) throw Error();
+      const start = performance.now();
       const pages = await visitSite(item.review.candidate.url, true);
-      return Response.json(
+      record("website", performance.now() - start);
+      return response(
         pages.flatMap((p) => p.emails.map((email) => ({ email, source: p.url }))).slice(0, 20),
       );
     }
@@ -97,8 +110,8 @@ export async function POST(req: Request) {
     const c = (item ?? pending[0]).snapshot;
     const params = { lease: run.lease, key: c.key };
     const task = { ...newTask(), ...run.tasks[c.key] };
-    if (item) await step(c, task, (action, args) => rpc(action, { ...params, ...args }));
-    return Response.json(await rpc("finish", { ...params, task }));
+    if (item) await step(c, task, (action, args) => rpc(action, { ...params, ...args }), record);
+    return response(await rpc("finish", { ...params, task }));
   } catch {
     return Response.json(
       { error: "请检查迁移、批次状态和访问权限，或等待任务租约释放后继续" },

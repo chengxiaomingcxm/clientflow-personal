@@ -69,8 +69,12 @@ export function Directory({ searchEnabled = false }: { searchEnabled?: boolean }
       setBusy(false);
     }
   }
+  const refresh = useRef(0);
+  const workspace = useRef<HTMLElement>(null);
   async function load(start: number, f: typeof initial) {
+    const version = ++refresh.current;
     const result = await api<Page>("list", { ...f, offset: start });
+    if (version !== refresh.current) return;
     setOffset(start);
     setActive(f);
     setPage(result);
@@ -141,7 +145,7 @@ export function Directory({ searchEnabled = false }: { searchEnabled?: boolean }
     const list = await api<Item[]>("items", { batch: job.id });
     setBatch(job);
     setItems(list);
-    setIndex(0);
+    setIndex(Math.max(0, list.findIndex(needsReview)));
   }
   async function create() {
     if (
@@ -160,6 +164,14 @@ export function Directory({ searchEnabled = false }: { searchEnabled?: boolean }
     setSelected([]);
     await open(jobs.find((j) => j.id === id)!);
   }
+  function needsReview(i: Item) {
+    return !i.undone && (!i.review || i.review.decision === "已确认官网");
+  }
+  const remaining = items.filter(needsReview).length;
+  function navigate(i: number) {
+    setIndex(i);
+    requestAnimationFrame(() => workspace.current?.scrollIntoView?.({ block: "start" }));
+  }
   const item = items[index];
   async function save(review: unknown) {
     const list = await api<Item[]>("review", {
@@ -169,8 +181,19 @@ export function Directory({ searchEnabled = false }: { searchEnabled?: boolean }
       review,
     });
     setItems(list);
-    await load(offset, active);
-    setNotice("复核决定已保存");
+    const current = list.findIndex((i) => i.snapshot.key === item.snapshot.key);
+    const decision = list[current]?.review?.decision;
+    let message = decision === "已确认官网" ? "官网已保存，请核对邮箱" : "已保存";
+    if (decision && decision !== "已确认官网") {
+      let next = list.findIndex((i, n) => n > current && needsReview(i));
+      if (next < 0) next = list.findIndex(needsReview);
+      if (next >= 0) {
+        navigate(next);
+        message += " · 已切换到 " + list[next].snapshot.fields.公司名称;
+      } else message += " · 本批已处理完毕";
+    }
+    setNotice(message);
+    void load(offset, active).catch(() => setNotice("核验已保存，目录刷新失败，请重新查询"));
   }
   async function undo() {
     if (!window.confirm("撤销本批写回并关闭复核？后续已变更的记录将保留。")) return;
@@ -444,58 +467,91 @@ export function Directory({ searchEnabled = false }: { searchEnabled?: boolean }
           </Button>
         </div>
       </section>
-      <section className={panel}>
-        <h2 className="font-semibold">核验批次</h2>
-        <select
-          className={dropdown}
-          value={batch?.id || ""}
-          onChange={(e) => {
-            const job = batches.find((b) => b.id === e.target.value);
-            if (job) void run(() => open(job));
-          }}
-        >
-          <option disabled value="">
-            选择已保存批次
-          </option>
-          {batches.map((b) => (
-            <option key={b.id} value={b.id}>
-              {b.simulated ? "模拟" : "人工"} · {new Date(b.created_at).toLocaleString()} ·{" "}
-              {b.members.length} 家
+      <section ref={workspace} className={panel}>
+        <div className="flex flex-wrap items-center gap-3">
+          <h2 className="mr-auto text-lg font-semibold">企业核验</h2>
+          <select
+            className={dropdown}
+            aria-label="核验批次"
+            value={batch?.id || ""}
+            onChange={(e) => {
+              const job = batches.find((b) => b.id === e.target.value);
+              if (job) void run(() => open(job));
+            }}
+          >
+            <option disabled value="">
+              选择已保存批次
             </option>
-          ))}
-        </select>
+            {batches.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.simulated ? "模拟" : "正式"} · {new Date(b.created_at).toLocaleString()} ·{" "}
+                {b.members.length} 家
+              </option>
+            ))}
+          </select>
+          {batch && item && (
+            <>
+              <Button variant="outline" onClick={() => run(() => download("batch"))}>
+                导出变更
+              </Button>
+              <Button variant="ghost" onClick={() => run(undo)}>
+                撤销整批
+              </Button>
+            </>
+          )}
+        </div>
         {batch && item && (
           <>
             <div className="flex flex-wrap gap-2">
               <select
                 className={dropdown}
+                aria-label="切换企业"
+                style={{ maxWidth: "100%", minWidth: 0, flex: 1 }}
                 value={index}
                 onChange={(e) => setIndex(Number(e.target.value))}
               >
                 {items.map((v, i) => (
                   <option key={v.snapshot.key} value={i}>
-                    {i + 1} · {v.snapshot.key} ·{" "}
+                    {i + 1} · {v.snapshot.fields.公司名称} · {v.snapshot.key} ·{" "}
                     {v.undone ? "已撤销" : v.review?.decision || "待复核"}
                   </option>
                 ))}
               </select>
-              <Button variant="outline" onClick={() => setIndex((index + 1) % items.length)}>
+              <Button variant="outline" disabled={!index} onClick={() => navigate(index - 1)}>
+                上一家
+              </Button>
+              <Button
+                variant="outline"
+                disabled={index === items.length - 1}
+                onClick={() => navigate(index + 1)}
+              >
                 下一家
               </Button>
-              <Button variant="outline" onClick={() => run(() => download("batch"))}>
-                导出本批变更
-              </Button>
-              <Button variant="ghost" onClick={() => run(undo)}>
-                撤销本批
-              </Button>
+            </div>
+            <div className="flex items-center gap-3 text-sm">
+              <span>
+                已处理 {items.length - remaining} / {items.length} 家
+              </span>
+              <progress
+                className="h-2 min-w-0 flex-1 accent-primary"
+                aria-label="核验进度"
+                value={items.length - remaining}
+                max={items.length}
+              />
+              <span>{remaining ? "待核验 " + remaining + " 家" : "本批已处理完毕"}</span>
             </div>
             {searchEnabled && !batch.simulated && !item.undone ? (
               <SearchPanel
                 key={batch.id}
                 batch={batch.id}
                 item={item}
-                select={(key) => setIndex(items.findIndex((i) => i.snapshot.key === key))}
-                save={(review) => run(() => save(review))}
+
+                save={(review, after) =>
+                  run(async () => {
+                    await save(review);
+                    after?.();
+                  })
+                }
               />
             ) : (
               <ReviewPanel

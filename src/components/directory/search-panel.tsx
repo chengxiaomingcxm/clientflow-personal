@@ -17,13 +17,12 @@ async function call<T>(batch: string, op: string, params: object = {}): Promise<
 export function SearchPanel({
   batch,
   item,
-  select,
   save,
 }: {
   batch: string;
   item: Item;
-  select: (key: string) => void;
-  save: (review: unknown) => void;
+
+  save: (review: unknown, after?: () => void) => void;
 }) {
   const [run, setRun] = useState<Run>();
   const [msg, setMsg] = useState("");
@@ -32,6 +31,19 @@ export function SearchPanel({
   const [picked, setPicked] = useState("");
   const [emails, setEmails] = useState<Record<string, { email: string; source: string }[]>>({});
   const key = item.snapshot.key;
+  const [mailStatus, setMailStatus] = useState<Record<string, string>>({});
+  const [manual, setManual] = useState("");
+  async function lookup() {
+    const status = (msg: string) => setMailStatus((prev) => ({ ...prev, [key]: msg }));
+    status("正在查找公开邮箱…");
+    try {
+      const list = await call<{ email: string; source: string }[]>(batch, "emails", { key });
+      setEmails((prev) => ({ ...prev, [key]: list }));
+      status(list.length ? "请核对邮箱和出处" : "未发现公开商务邮箱，可手动填写或切换到下一家");
+    } catch {
+      status("邮箱查找失败，可重试或手动填写");
+    }
+  }
   useEffect(() => {
     let live = true;
     call<Run>(batch, "status")
@@ -52,13 +64,6 @@ export function SearchPanel({
     setBusy(true);
     setMsg("");
     try {
-      if (op === "emails") {
-        const list = await call<{ email: string; source: string }[]>(batch, op, { key });
-        setEmails((prev) => ({ ...prev, [key]: list }));
-        setMsg(list.length ? "点击邮箱填入后请核对出处" : "未找到公开商务邮箱，请保留空白");
-        return;
-      }
-
       let current = run;
       if (op === "start") {
         const p = await call<{
@@ -95,7 +100,9 @@ export function SearchPanel({
         if (ticket !== generation.current) break;
         setRun(next);
         if (next.status !== "running") break;
-        await new Promise((resolve) => setTimeout(resolve, 1200));
+        if (JSON.stringify(current.tasks) === JSON.stringify(next.tasks))
+          await new Promise((resolve) => setTimeout(resolve, 1200));
+        current = next;
       }
     } catch (e) {
       setMsg(e instanceof Error ? e.message : "访问失败");
@@ -104,7 +111,12 @@ export function SearchPanel({
     }
   }
   const task = run?.tasks[key];
-  const finding = task?.findings?.find((f) => key + f.candidate.url === picked);
+  const confirmed =
+    item.review?.decision === "已确认官网" || item.review?.decision === "已确认邮箱";
+  const finding =
+    confirmed || manual === key
+      ? undefined
+      : (task?.findings?.find((f) => key + f.candidate.url === picked) ?? task?.findings?.[0]);
   const action = (op: string, label: string) => (
     <Button
       disabled={busy && op !== "pause" && op !== "cancel"}
@@ -119,78 +131,101 @@ export function SearchPanel({
       <div className="flex flex-wrap items-center gap-2 border-y py-3 text-sm">
         {run && (
           <>
-            搜索计数 {run.requests} / {run.ceiling} · 缓存 {run.hits} ·{" "}
-            {run.price ? "按预扣估算 $" + (run.price * run.requests).toFixed(4) : "单价未配置"}
-            {run.status === "ready" && action("start", "预览并启动真实搜索")}
+            <span className="mr-auto text-muted-foreground">
+              {run.status === "running" && (busy ? "搜索中 · " : "等待继续 · ")}搜索用量{" "}
+              {run.requests} / {run.ceiling} · 缓存命中 {run.hits}{" "}
+              {run.price ? " · 预计费用 $" + (run.price * run.requests).toFixed(4) : ""}
+            </span>
+            {run.status === "ready" && action("start", "查看费用并搜索官网")}
             {run.status === "running" && (
               <>
-                {!busy && action("continue", "继续执行")}
-                {action("pause", "暂停")}
+                {!busy && action("continue", "继续搜索")}
+                {action("pause", "暂停搜索")}
               </>
             )}
-            {run.status === "paused" && action("resume", "恢复")}
+            {run.status === "paused" && action("resume", "恢复搜索")}
             {["running", "paused"].includes(run.status) && action("cancel", "取消搜索")}
             {run.status === "done" && (
               <>
-                已结束{" "}
+                搜索结束{" "}
                 {Object.values(run.tasks).some((t) => t.state === "failed") &&
                   action("retry", "重试失败项")}
               </>
             )}
             {run.status === "cancelled" && "已取消"}
-            {Object.keys(run.tasks).length > 0 && (
-              <select
-                className="max-w-full bg-background"
-                value={run.tasks[key] ? key : ""}
-                onChange={(e) => select(e.target.value)}
-              >
-                <option value="" disabled>
-                  搜索进度
-                </option>
-                {Object.entries(run.tasks).map(([id, t]) => (
-                  <option key={id} value={id}>
-                    {id} ·{" "}
-                    {t.state === "pending"
-                      ? "处理中"
-                      : t.state === "failed"
-                        ? "失败"
-                        : t.state || "已预扣"}{" "}
-                    · {t.calls} 次
-                  </option>
-                ))}
-              </select>
-            )}
           </>
         )}
-        {item.review?.decision === "已确认官网" && action("emails", "访问已确认官网提取商务邮箱")}
       </div>
       {msg && <p role="status">{msg}</p>}
       {task?.error && <p>{task.error}</p>}
-      {task?.findings?.map((f) => (
-        <details key={f.candidate.url} className="rounded-lg border p-3 text-sm">
-          <summary className="cursor-pointer">
-            {f.points} 分 · {f.candidate.url} · {f.time}
-          </summary>
-          {f.pages.map((p, i) => (
-            <p key={p + i} className="my-2 break-all">
-              <a href={p} target="_blank" rel="noreferrer" className="underline">
-                {p}
-              </a>{" "}
-              {f.snippets[i]}
-            </p>
-          ))}
-          {!item.applied && (
-            <Button onClick={() => setPicked(key + f.candidate.url)}>载入候选并复核</Button>
-          )}
-        </details>
-      ))}
+      {!confirmed &&
+        !finding &&
+        task?.state &&
+        task.state !== "pending" &&
+        task.state !== "failed" && <p className="text-sm">官网搜索 · {task.state}</p>}
+      {!confirmed &&
+        (task?.state === "pending" || (!task && run?.status === "running")) &&
+        !finding && <p className="text-sm">等待官网结果 · 也可手动填写</p>}
+      {!confirmed &&
+        task?.findings?.map((f) => (
+          <div
+            key={f.candidate.url}
+            className={
+              finding === f
+                ? "rounded-lg border border-primary bg-primary/5 p-3"
+                : "rounded-lg border p-3"
+            }
+          >
+            <div className="flex flex-wrap items-center gap-3 text-sm">
+              <strong>{f.points} 分</strong>
+              <a
+                className="mr-auto break-all text-primary underline"
+                target="_blank"
+                rel="noreferrer"
+                href={f.candidate.url}
+              >
+                {f.candidate.url} ↗
+              </a>
+              <Button
+                variant="outline"
+                disabled={finding === f}
+                onClick={() => {
+                  setManual("");
+                  setPicked(key + f.candidate.url);
+                }}
+              >
+                {finding === f ? "已选中" : "选用此网站"}
+              </Button>
+            </div>
+            <details key={f.candidate.url} className="text-sm">
+              <summary className="cursor-pointer">
+                查看匹配依据 · {new Date(f.time).toLocaleString()}
+              </summary>
+              {f.pages.map((p, i) => (
+                <p key={p + i} className="my-2 break-all">
+                  <a href={p} target="_blank" rel="noreferrer" className="underline">
+                    {p}
+                  </a>{" "}
+                  {f.snippets[i]}
+                </p>
+              ))}
+            </details>
+          </div>
+        ))}
       <ReviewPanel
-        key={key + item.review?.time + picked}
+        key={key + item.review?.time + finding?.candidate.url}
+        onEdit={() => {
+          if (!finding) setManual(key);
+          else setPicked(key + finding.candidate.url);
+        }}
+        lookup={lookup}
+        mailStatus={mailStatus[key]}
+
         finding={finding?.candidate}
         item={item}
         simulated={false}
         emailOptions={emails[key]}
-        save={save}
+        save={(review) => save(review, review.decision === "已确认官网" ? lookup : undefined)}
       />
     </div>
   );

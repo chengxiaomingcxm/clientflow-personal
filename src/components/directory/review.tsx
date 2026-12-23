@@ -49,12 +49,24 @@ export function ReviewPanel({
   save,
   finding,
   emailOptions = [],
+  lookup,
+  mailStatus,
+  onEdit,
 }: {
   finding?: Candidate;
   emailOptions?: { email: string; source: string }[];
   item: Item;
   simulated: boolean;
-  save: (review: unknown) => void;
+  save: (review: {
+    decision: string;
+    candidate: Candidate;
+    email: string;
+    source: string;
+    error: string;
+  }) => void;
+  lookup?: () => void;
+  mailStatus?: string;
+  onEdit?: () => void;
 }) {
   const c = item.snapshot,
     r = item.review;
@@ -75,8 +87,15 @@ export function ReviewPanel({
             freight: false,
           }),
   );
-  const [email, setEmail] = useState(r?.email || candidate.email || "");
-  const [source, setSource] = useState(r?.source || (simulated ? candidate.evidence : ""));
+  const [draft, setDraft] = useState<{ email: string; source: string }>();
+  const { email, source } =
+    draft ??
+    (emailOptions.length === 1
+      ? emailOptions[0]
+      : {
+          email: r?.email || candidate.email || "",
+          source: r?.source || (simulated ? candidate.evidence : ""),
+        });
   const [note, setNote] = useState("");
   const result = score(c, candidate);
   function decide(decision: string) {
@@ -89,8 +108,8 @@ export function ReviewPanel({
     save({ candidate, decision, email, source, error: note });
   }
   return (
-    <div className="grid gap-5 text-sm md:grid-cols-2">
-      <div className="space-y-3">
+    <div className="grid gap-5 text-sm lg:grid-cols-[2fr_3fr]">
+      <div className="min-w-0 space-y-3 rounded-lg bg-muted/40 p-4">
         <h3 className="text-lg font-semibold">{c.fields.公司名称}</h3>
         <p>
           {c.key} · {c.raw.Nation} · {[c.raw.NVOCC, c.raw.FF].filter(Boolean).join(" / ")}
@@ -106,76 +125,106 @@ export function ReviewPanel({
         <Details company={c} />
         {[...item.history, ...(r ? [r] : [])].map((v, i) => (
           <p key={i} className="border-t pt-2 break-all">
-            {v.time} · {v.decision} · {v.candidate.url} {v.email} {v.source} {v.error}
+            {new Date(v.time).toLocaleString()} · {v.decision} · {v.candidate.url} {v.email}{" "}
+            {v.source} {v.error}
           </p>
         ))}
       </div>
-      <div className="space-y-3">
-        <p className="font-semibold">
-          {simulated ? "模拟数据 · 禁止用于联系" : "人工采集 · 不联网"} · {result.total} 分 ·{" "}
-          {result.total >= 80 ? "优先复核" : result.total >= 60 ? "人工判断" : "证据不足"}
-        </p>
-        <p>
-          {Object.entries(result.matches)
-            .map(([k, v]) => k + " +" + v)
-            .join(" · ")}
-        </p>
-        {result.conflicts.length > 0 && (
-          <p className="text-destructive">冲突项 {result.conflicts.join("、")}</p>
+      <div className="min-w-0 space-y-3" onChangeCapture={confirmed ? undefined : onEdit}>
+        {confirmed ? (
+          <div className="space-y-1">
+            <strong>{simulated ? "模拟核验" : "官网已确认"}</strong>
+            <p className="break-all">{candidate.url}</p>
+          </div>
+        ) : (
+          <>
+            <p className="font-semibold">
+              {simulated ? "模拟数据 · 禁止用于联系" : "第一步 · 核对官网"} · {result.total} 分 ·{" "}
+              {result.total >= 80 ? "优先复核" : result.total >= 60 ? "人工判断" : "证据不足"}
+            </p>
+            <p>
+              {Object.entries(result.matches)
+                .map(([k, v]) => k + " +" + v)
+                .join(" · ")}
+            </p>
+            {result.conflicts.length > 0 && (
+              <p className="text-destructive">冲突项 {result.conflicts.join("、")}</p>
+            )}
+            <div className="grid gap-2 sm:grid-cols-2">
+              {(Object.keys(labels) as (keyof typeof labels)[]).map((k) => (
+                <label key={k} className={k === "street" ? "sm:col-span-2" : ""}>
+                  {labels[k]}
+                  <Input
+                    readOnly={simulated || confirmed}
+                    value={candidate[k] || ""}
+                    onChange={(e) => setCandidate({ ...candidate, [k]: e.target.value })}
+                  />
+                </label>
+              ))}
+            </div>
+            <label>
+              <input
+                type="checkbox"
+                disabled={simulated || confirmed}
+                checked={candidate.freight}
+                onChange={(e) => setCandidate({ ...candidate, freight: e.target.checked })}
+              />{" "}
+              页面明确提供货代服务
+            </label>
+          </>
         )}
-        {(Object.keys(labels) as (keyof typeof labels)[]).map((k) => (
-          <label key={k} className="block">
-            {labels[k]}
-            <Input
-              readOnly={simulated || confirmed}
-              value={candidate[k] || ""}
-              onChange={(e) => setCandidate({ ...candidate, [k]: e.target.value })}
-            />
-          </label>
-        ))}
-        <label>
-          <input
-            type="checkbox"
-            disabled={simulated || confirmed}
-            checked={candidate.freight}
-            onChange={(e) => setCandidate({ ...candidate, freight: e.target.checked })}
-          />{" "}
-          页面明确提供货代服务
-        </label>
         {item.undone ? (
           <p>已撤销</p>
         ) : confirmed ? (
           r.decision === "已确认官网" ? (
             <div className="space-y-2">
-              {emailOptions.map((o) => (
-                <Button
-                  key={o.email + o.source}
-                  variant="outline"
-                  onClick={() => {
-                    setEmail(o.email);
-                    setSource(o.source);
-                  }}
-                >
-                  {o.email}
-                </Button>
-              ))}
+              <div className="flex flex-wrap items-center justify-between">
+                <strong>第二步 · 核对邮箱</strong>
+                {lookup && (
+                  <Button
+                    variant="outline"
+                    disabled={mailStatus === "正在查找公开邮箱…"}
+                    onClick={lookup}
+                  >
+                    {mailStatus ? "重新查找" : "查找官网邮箱"}
+                  </Button>
+                )}
+              </div>
+              <p role="status">{mailStatus}</p>
+              {emailOptions.length > 1 &&
+                emailOptions.map((o) => (
+                  <Button
+                    key={o.email + o.source}
+                    variant="outline"
+                    onClick={() => {
+                      setDraft(o);
+                    }}
+                  >
+                    {o.email}
+                  </Button>
+                ))}
               <label>
                 公开商务邮箱
                 <Input
                   readOnly={simulated}
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
+                  onChange={(e) => setDraft({ email: e.target.value, source })}
                 />
               </label>
               <label>
-                邮箱具体出处
+                邮箱来源网址
                 <Input
                   readOnly={simulated}
                   value={source}
-                  onChange={(e) => setSource(e.target.value)}
+                  onChange={(e) => setDraft({ email, source: e.target.value })}
                 />
               </label>
-              <Button onClick={() => decide("已确认邮箱")}>单独确认邮箱</Button>
+              <Button
+                disabled={!simulated && (!email.trim() || !source.trim())}
+                onClick={() => decide("已确认邮箱")}
+              >
+                确认邮箱并继续
+              </Button>
             </div>
           ) : (
             <p>官网与邮箱均已确认</p>
@@ -190,7 +239,15 @@ export function ReviewPanel({
             <div className="flex flex-wrap gap-2">
               {["已确认官网", "拒绝", "暂跳过", "未找到", "访问失败"].map((v, i) => (
                 <Button key={v} variant={i ? "outline" : "default"} onClick={() => decide(v)}>
-                  {i ? v : "确认官网"}
+                  {
+                    [
+                      lookup ? "确认官网并查找邮箱" : "确认官网并继续",
+                      "拒绝并继续",
+                      "跳过此企业",
+                      "未找到官网",
+                      "网站打不开",
+                    ][i]
+                  }
                 </Button>
               ))}
             </div>

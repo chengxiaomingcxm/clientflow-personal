@@ -70,9 +70,10 @@ export async function POST(req: Request) {
   )
     return new Response(null, { status: 400 });
   if (p.op === "review") {
-    const { data } = await db.rpc("directory_request", {
-      payload: { op: "items", batch: p.batch },
-    });
+    const [{ data }, { data: jobs }] = await Promise.all([
+      db.rpc("directory_request", { payload: { op: "items", batch: p.batch } }),
+      db.rpc("directory_request", { payload: { op: "batches" } }),
+    ]);
     const item = (data as unknown as (Item & { external_id: string })[] | null)?.find(
       (i) => i.external_id === p.key,
     );
@@ -87,7 +88,7 @@ export async function POST(req: Request) {
       .safeParse(p.review);
     if (!item || !input.success) return new Response(null, { status: 400 });
     const r = input.data;
-    const { data: jobs } = await db.rpc("directory_request", { payload: { op: "batches" } });
+
     const simulated = (jobs as unknown as { id: string; simulated: boolean }[] | null)?.find(
       (j) => j.id === p.batch,
     )?.simulated;

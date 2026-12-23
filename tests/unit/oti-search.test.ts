@@ -39,7 +39,7 @@ it("uses cached evidence and stops after a strong match without a paid query", a
   const url = "https://fixture.example.org";
   const request = vi
     .fn()
-    .mockResolvedValueOnce({ cached: [url] })
+    .mockResolvedValueOnce({ cached: [url, "https://other.example.org"] })
     .mockResolvedValueOnce({
       cached: [
         { text: "Fixture Shipping freight Test PA 1 West St +1 555-010-1234", url, emails: [] },
@@ -47,6 +47,7 @@ it("uses cached evidence and stops after a strong match without a paid query", a
     });
   await step(company, task, request);
   await step(company, task, request);
+  expect(task.queue).toEqual([]);
   expect(task.findings[0].points).toBe(100);
   expect(task.state).toBe("待复核");
   expect(discoverAgencyLeads).not.toHaveBeenCalled();
