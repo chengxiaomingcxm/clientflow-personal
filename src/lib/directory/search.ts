@@ -1,0 +1,170 @@
+import "server-only";
+import { discoverAgencyLeads } from "@/lib/outreach/discovery";
+import { clean, companyName, street, phone, score, type Company, type Candidate } from "./model";
+import { visitSite, allowedSite } from "./public-site";
+
+export type Finding = {
+  candidate: Candidate;
+  points: number;
+  pages: string[];
+  time: string;
+  snippets: string[];
+};
+export type Task = {
+  calls: number;
+  round: number;
+  queue: string[];
+  seen: string[];
+  findings: Finding[];
+  state: string;
+  error?: string;
+  wait?: number;
+  failures: number;
+  retryUrls?: string[];
+};
+export type Run = {
+  status: string;
+  requests: number;
+  hits: number;
+  price: number | null;
+  ceiling: number;
+  tasks: Record<string, Task>;
+  lease?: string;
+};
+export function queries(c: Company) {
+  const r = c.raw;
+  const company = '"' + (r.Name || c.fields.公司名称) + '"';
+  const alias = Object.entries(r).find(([k, v]) => k.includes("DBA") && v)?.[1];
+  return [
+    ...new Set(
+      [
+        [company, r.City, r.State].filter(Boolean).join(" "),
+        r.Phone ? company + ' "' + r.Phone + '"' : "",
+        alias
+          ? '"' + alias + '" ' + r.City + " " + r.State
+          : r["License Number"]
+            ? company + ' "' + r["License Number"] + '"'
+            : "",
+      ].filter(Boolean),
+    ),
+  ];
+}
+export function evaluate(
+  c: Company,
+  url: string,
+  pages: Awaited<ReturnType<typeof visitSite>>,
+): Finding {
+  const r = c.raw;
+  const aliases = [
+    r.Name,
+    c.fields.公司名称,
+    ...Object.entries(r)
+      .filter(([k]) => k.includes("DBA"))
+      .map(([, v]) => v),
+  ].filter(Boolean);
+  const results = pages
+    .map((p) => {
+      const text = clean(p.text);
+      const numbers = p.text.match(/(?:\+?1[ .-]?)?\(?\d{3}\)?[ .-]?\d{3}[ .-]?\d{4}/g) || [];
+      const city = r.City && r.State && text.includes(clean(r.City + r.State));
+      const addr = r["Street 1"];
+      const candidate = {
+        url,
+        evidence: p.url,
+        name:
+          aliases.find((a) => companyName(a).length >= 4 && text.includes(companyName(a))) || "",
+        city: city ? r.City : "",
+        state: city ? r.State : "",
+        phone: numbers.find((n) => phone(n) === phone(r.Phone)) || numbers[0] || "",
+        street: addr && street(p.text).includes(street(addr)) ? addr : "",
+        freight: /freight|NVOCC|forwarding|ocean cargo/i.test(p.text),
+      };
+      const points = score(c, candidate).total;
+      const position = p.text.search(/freight|NVOCC|forwarding|ocean cargo|contact/i);
+      return {
+        candidate,
+        points,
+        snippet: p.text.slice(Math.max(0, position - 65), Math.max(0, position) + 150),
+      };
+    })
+    .sort((a, b) => b.points - a.points);
+  return {
+    candidate: results[0].candidate,
+    points: results[0].points,
+    pages: pages.map((p) => p.url),
+    snippets: results.map((p) => p.snippet),
+    time: pages[0].collectedAt ?? new Date().toISOString(),
+  };
+}
+export function newTask(): Task {
+  return { calls: 0, round: 0, queue: [], seen: [], findings: [], state: "pending", failures: 0 };
+}
+export async function step(
+  c: Company,
+  t: Task,
+  request: (op: string, args: object) => Promise<unknown>,
+) {
+  const qs = queries(c);
+  const url = t.queue[0];
+  if (!url && t.round >= qs.length) {
+    t.state = "未找到";
+    return;
+  }
+  const kind = url ? "site" : "search";
+  const token = kind + ":" + (url || qs[t.round]);
+  const reservation = (await request("reserve", { kind, token })) as {
+    cached: Finding["pages"] | Awaited<ReturnType<typeof visitSite>> | null;
+    blocked?: boolean;
+    stale?: boolean;
+  } | null;
+  if (!reservation || reservation.stale) return;
+  if (reservation.blocked) {
+    t.state = "预算已用尽";
+    return;
+  }
+  try {
+    if (url) {
+      const pages =
+        (reservation.cached as Awaited<ReturnType<typeof visitSite>>) ||
+        (await visitSite(url, false));
+      if (!reservation.cached) await request("cache", { token, result: pages });
+      t.findings.push(evaluate(c, url, pages));
+      t.findings.sort((a, b) => b.points - a.points);
+      t.seen.push(url);
+      t.queue.shift();
+    } else {
+      let urls = reservation.cached as string[] | null;
+      if (!urls) {
+        const result = await discoverAgencyLeads({
+          provider: "serper",
+          query: qs[t.round],
+          maxResults: 5,
+        });
+        if (!result.ok) throw Error(result.message);
+        urls = result.leads
+          .map((l) => new URL(l.websiteUrl))
+          .filter(allowedSite)
+          .map((u) => u.origin);
+        await request("cache", { token, result: urls });
+      }
+      t.round++;
+      t.queue = [...new Set(urls)].filter((u) => !t.seen.includes(u)).slice(0, 2);
+    }
+    t.wait = 0;
+  } catch (error) {
+    t.failures++;
+    t.error =
+      error instanceof Error && error.message.includes("429") ? "搜索限流" : "访问失败或超时";
+    if (url) {
+      (t.retryUrls ??= []).push(url);
+      t.queue.shift();
+      t.seen.push(url);
+    } else {
+      t.wait = Date.now() + Math.min(60000, 3000 * 2 ** t.failures);
+      if (t.failures >= 2) t.state = "failed";
+      return;
+    }
+  }
+  if (!t.queue.length && (t.round >= qs.length || t.findings[0]?.points >= 80))
+    t.state = t.findings.length ? "待复核" : t.error ? "failed" : "未找到";
+}

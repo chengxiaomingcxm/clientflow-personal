@@ -47,7 +47,11 @@ export function ReviewPanel({
   item,
   simulated,
   save,
+  finding,
+  emailOptions = [],
 }: {
+  finding?: Candidate;
+  emailOptions?: { email: string; source: string }[];
   item: Item;
   simulated: boolean;
   save: (review: unknown) => void;
@@ -56,11 +60,11 @@ export function ReviewPanel({
     r = item.review;
   const confirmed = r?.decision === "已确认官网" || r?.decision === "已确认邮箱";
   const [candidate, setCandidate] = useState<Candidate>(
-    confirmed || r?.decision === "暂跳过" || r?.decision === "访问失败"
+    confirmed || (!finding && (r?.decision === "暂跳过" || r?.decision === "访问失败"))
       ? r.candidate
       : simulated
         ? mockCandidate(c)
-        : {
+        : (finding ?? {
             url: c.fields.官网 || "",
             evidence: "",
             name: "",
@@ -69,7 +73,7 @@ export function ReviewPanel({
             state: "",
             street: "",
             freight: false,
-          },
+          }),
   );
   const [email, setEmail] = useState(r?.email || candidate.email || "");
   const [source, setSource] = useState(r?.source || (simulated ? candidate.evidence : ""));
@@ -143,6 +147,18 @@ export function ReviewPanel({
         ) : confirmed ? (
           r.decision === "已确认官网" ? (
             <div className="space-y-2">
+              {emailOptions.map((o) => (
+                <Button
+                  key={o.email + o.source}
+                  variant="outline"
+                  onClick={() => {
+                    setEmail(o.email);
+                    setSource(o.source);
+                  }}
+                >
+                  {o.email}
+                </Button>
+              ))}
               <label>
                 公开商务邮箱
                 <Input

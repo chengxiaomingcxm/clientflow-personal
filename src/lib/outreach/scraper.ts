@@ -136,7 +136,7 @@ function extractMetaDescription(html: string): string {
   return "";
 }
 
-function extractVisibleText(html: string): string {
+export function extractVisibleText(html: string): string {
   const stripped = html
     .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, " ")
     .replace(/<style\b[^<]*(?:(?!<\/style>)<[^<]*)*<\/style>/gi, " ")
@@ -147,7 +147,7 @@ function extractVisibleText(html: string): string {
   return decodeHtmlEntities(stripped).replace(/\s+/g, " ").trim();
 }
 
-function extractEmailsFromHtml(html: string): string[] {
+export function extractEmailsFromHtml(html: string): string[] {
   const found = new Set<string>();
 
   // 1. 优先提取 mailto: 链接
@@ -179,7 +179,7 @@ function addIfCleanEmail(raw: string, target: Set<string>): void {
   target.add(candidate);
 }
 
-function findContactAndAboutLinks(html: string, baseUrl: string): string[] {
+export function findContactAndAboutLinks(html: string, baseUrl: string): string[] {
   const baseHost = new URL(baseUrl).hostname.toLowerCase();
   const links = new Set<string>();
   const hrefPattern = /<a[^>]+href=["']([^"']+)["'][^>]*>/gi;

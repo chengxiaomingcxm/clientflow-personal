@@ -1,0 +1,120 @@
+import "server-only";
+import { lookup } from "node:dns/promises";
+import http from "node:http";
+import https from "node:https";
+import ipaddr from "ipaddr.js";
+import robotsParser from "robots-parser";
+import { setTimeout as delay } from "node:timers/promises";
+import { isDirectoryDomain, isPublicWebsiteUrl } from "@/lib/outreach/parsers";
+import {
+  extractVisibleText,
+  extractEmailsFromHtml,
+  findContactAndAboutLinks,
+} from "@/lib/outreach/scraper";
+
+export function allowedSite(url: URL) {
+  return (
+    !url.port &&
+    isPublicWebsiteUrl(url.href) &&
+    !isDirectoryDomain(url.hostname) &&
+    !/(^|\.)(google|bing|yelp|panjiva|importgenius|importyeti|dnb|freightos|fmc\.gov|distributionpublication|descartes|datamyne|yellowpages|tariffaccess|zoominfo|mapquest|opencorporates)(\.|$)/i.test(
+      url.hostname,
+    )
+  );
+}
+export function publicAddress(ip: string) {
+  return ipaddr.process(ip).range() === "unicast";
+}
+const agent = "ClientFlowOTI";
+async function read(url: URL, signal: AbortSignal) {
+  if (!allowedSite(url)) throw Error("非公开或目录地址");
+  const addresses = await lookup(url.hostname, { all: true, family: 4 });
+  if (!addresses.length || !addresses.every((a) => publicAddress(a.address)))
+    throw Error("非公网目标");
+  signal.throwIfAborted();
+  return new Promise<{ status: number; body: string; location?: string }>((resolve, reject) => {
+    const transport = url.protocol === "https:" ? https : http;
+    const req = transport.get(
+      url,
+      {
+        signal,
+        agent: false,
+        family: 4,
+        lookup: (_host, _opts, cb) => cb(null, addresses[0].address, 4),
+        headers: { "user-agent": agent, "accept-encoding": "identity" },
+      },
+      (res) => {
+        const status = res.statusCode ?? 0;
+        if (status !== 200) {
+          res.destroy();
+          resolve({ status, location: res.headers.location, body: "" });
+          return;
+        }
+        if (!/text\/(plain|html)|application\/xhtml/i.test(res.headers["content-type"] || "")) {
+          res.destroy();
+          reject(Error("非文本页面"));
+          return;
+        }
+        const chunks: Buffer[] = [];
+        let length = 0;
+        res.on("data", (chunk: Buffer) => {
+          length += chunk.length;
+          if (length > 800000) res.destroy(Error("页面过大"));
+          else chunks.push(chunk);
+        });
+        res.on("error", reject);
+        res.on("end", () => resolve({ status, body: Buffer.concat(chunks).toString() }));
+      },
+    );
+    req.on("error", reject);
+  });
+}
+export async function visitSite(input: string, emails: boolean) {
+  const signal = AbortSignal.timeout(23000);
+  const root = new URL(input);
+  const rules = new Map<string, ReturnType<typeof robotsParser>>();
+  async function page(url: URL, depth = 0): Promise<{ url: string; html: string }> {
+    if (depth > 3 || url.hostname.replace(/^www\./, "") !== root.hostname.replace(/^www\./, ""))
+      throw Error("跨站或重定向过多");
+    let robots = rules.get(url.origin);
+    if (!robots) {
+      const path = new URL("/robots.txt", url);
+      const policy = await read(path, signal);
+      if (![200, 404, 410].includes(policy.status)) throw Error("站点访问规则不可用");
+      robots = robotsParser(path.href, policy.body);
+      rules.set(url.origin, robots);
+    }
+    if (robots.isAllowed(url.href, agent) !== true) throw Error("站点限制访问");
+    await delay(Math.max(1, robots.getCrawlDelay(agent) || 0) * 1000, undefined, { signal });
+    const result = await read(url, signal);
+    if (result.status >= 300 && result.status < 400 && result.location)
+      return page(new URL(result.location, url), depth + 1);
+    if (result.status !== 200) throw Error("页面访问失败");
+    return { url: url.href, html: result.body };
+  }
+  const home = await page(root);
+  const pages = [home];
+  for (const link of findContactAndAboutLinks(home.html, home.url)) {
+    try {
+      pages.push(await page(new URL(link)));
+    } catch {
+      if (signal.aborted) break;
+    }
+  }
+  return pages.map((p) => ({
+    url: p.url,
+    collectedAt: new Date().toISOString(),
+    text: emails
+      ? ""
+      : extractVisibleText(p.html)
+          .slice(0, 24000)
+          .replace(/[\w.+-]+@[\w.-]+/g, "[邮箱]"),
+    emails: emails
+      ? extractEmailsFromHtml(p.html).filter((a) =>
+          /^(info|hello|sales|contact|office|support|operations|ops|export|import|inquiry|enquiries|quotes?|pricing|rates|service|cs|freight|logistics|business|commercial|ocean|air)@/i.test(
+            a,
+          ),
+        )
+      : [],
+  }));
+}

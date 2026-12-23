@@ -10,6 +10,7 @@ import {
   type Batch,
   type Item,
 } from "@/lib/directory/model";
+import { SearchPanel } from "./search-panel";
 import { Details, ReviewPanel } from "./review";
 import type { Workbook } from "exceljs";
 
@@ -40,7 +41,7 @@ function eligible(c: Company) {
   );
 }
 const initial = { q: "", country: "", license: "", status: "", missing: "", all: "" };
-export function Directory() {
+export function Directory({ searchEnabled = false }: { searchEnabled?: boolean }) {
   const [page, setPage] = useState<Page>({ total: 0, rows: [] });
   const [offset, setOffset] = useState(0);
   const [filter, setFilter] = useState(initial);
@@ -367,7 +368,7 @@ export function Directory() {
             onChange={(e) => setSim(e.target.value === "mock")}
           >
             <option value="mock">模拟核验</option>
-            <option value="manual">人工核验</option>
+            <option value="manual">{searchEnabled ? "人工核验 / 可选联网" : "人工核验"}</option>
           </select>
           <Button disabled={!selected.length} onClick={() => run(create)}>
             补全官网
@@ -488,12 +489,22 @@ export function Directory() {
                 撤销本批
               </Button>
             </div>
-            <ReviewPanel
-              key={batch.id + index + item.history.length + item.review?.time}
-              item={item}
-              simulated={batch.simulated}
-              save={(review) => run(() => save(review))}
-            />
+            {searchEnabled && !batch.simulated && !item.undone ? (
+              <SearchPanel
+                key={batch.id}
+                batch={batch.id}
+                item={item}
+                select={(key) => setIndex(items.findIndex((i) => i.snapshot.key === key))}
+                save={(review) => run(() => save(review))}
+              />
+            ) : (
+              <ReviewPanel
+                key={batch.id + index + item.history.length + item.review?.time}
+                item={item}
+                simulated={batch.simulated}
+                save={(review) => run(() => save(review))}
+              />
+            )}
           </>
         )}
       </section>

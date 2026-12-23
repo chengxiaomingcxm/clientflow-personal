@@ -8,8 +8,7 @@ import type { Database } from "@/types/database";
 /**
  * 服务端专用 Supabase Admin 客户端（使用 `SUPABASE_SERVICE_ROLE_KEY`）。
  *
- * 仅用于经过签名校验的 Stripe Webhook 处理器（同步 `subscriptions`、`billing_invoices`
- * 与 `stripe_webhook_events`），严禁在任何用户直连页面或浏览器端导入。
+ * 用于验签后的 Stripe Webhook 和个人账号受限的 OTI 搜索任务，严禁在任何用户直连页面或浏览器端导入。
  */
 export function createServiceRoleSupabaseClient(): SupabaseClient<Database> | null {
   const publicEnv = getPublicEnvOrNull();

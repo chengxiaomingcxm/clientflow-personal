@@ -48,10 +48,10 @@ export function clean(s = "") {
 export function phone(s = "") {
   return s.replace(/\D/g, "").replace(/^1(?=\d{10}$)/, "");
 }
-function name(s = "") {
+export function companyName(s = "") {
   return clean(s.replace(/\b(incorporated|inc|llc|corp|corporation|ltd|limited|co)\b\.?/gi, ""));
 }
-function street(s = "") {
+export function street(s = "") {
   return clean(
     s
       .toLowerCase()
@@ -81,7 +81,7 @@ export function score(c: Company, p: Candidate) {
       else conflicts.push(label);
     }
   }
-  check("名称", aliases.map(name), name(p.name), 30);
+  check("名称", aliases.map(companyName), companyName(p.name), 30);
   check("电话", [phone(r.Phone || f.电话)], phone(p.phone), 30);
   check(
     "城市及州",
@@ -122,13 +122,13 @@ export function classify(incoming: Company[], current: Entry[], clients: ClientR
   return incoming.map((c) => {
     const existing = known.get(c.key);
     const duplicate = (counts.get(c.key) ?? 0) > 1;
-    const title = name(c.fields.公司名称);
+    const title = companyName(c.fields.公司名称);
     const number = phone(c.fields.电话);
     const address = street(c.raw["Street 1"]);
     const similar = existing
       ? []
       : clients.filter((x) => {
-          const other = name(x.company || x.name);
+          const other = companyName(x.company || x.name);
           return (
             (title && other && (title.includes(other) || other.includes(title))) ||
             (number && number === phone(x.phone || "")) ||

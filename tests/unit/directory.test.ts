@@ -91,6 +91,38 @@ it("runs isolated migrations, prevents stale updates, protects simulation and sa
     for (const simulated of [true, false]) {
       const batch = crypto.randomUUID();
       await api("create", { batch, members: [key], simulated });
+      async function worker(op: string, args: object = {}) {
+        const result = await db.query<{ value: { lease: string } }>(
+          "select public.oti_step($1,$2,$3) as value",
+          [uid, batch, JSON.stringify({ op, key, ...args })],
+        );
+        return result.rows[0].value;
+      }
+      await expect(worker("status")).rejects.toThrow();
+      await db.exec("reset role; set role service_role");
+      if (simulated) await expect(worker("start")).rejects.toThrow();
+      else {
+        expect(await worker("preview", { tokens: ["search:test"] })).toBe(0);
+        await worker("start", { ceiling: 3 });
+        const { lease } = await worker("claim");
+        expect(await worker("claim")).toBeNull();
+        const params = { lease, kind: "search", token: "search:test" };
+        await worker("pause");
+        expect(await worker("reserve", params)).toBeNull();
+        await worker("resume");
+        for (let i = 0; i < 3; i++)
+          expect(await worker("reserve", params)).toEqual({ cached: null });
+        expect(await worker("reserve", params)).toEqual({ blocked: true });
+        await worker("cache", { ...params, result: ["https://example.com"] });
+        expect(await worker("reserve", params)).toEqual({ cached: ["https://example.com"] });
+        expect(await worker("finish", { lease, task: { state: "failed" } })).toMatchObject({
+          requests: 3,
+          hits: 1,
+        });
+        await worker("cancel");
+        expect(await worker("claim")).toBeNull();
+      }
+      await db.exec("reset role; set role authenticated");
       const review = {
         candidate: { url: "https://example.com", evidence: "https://example.com/about" },
         decision: "已确认官网",

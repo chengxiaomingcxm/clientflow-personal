@@ -581,6 +581,7 @@ export type Database = {
     };
     Views: { [_ in never]: never };
     Functions: {
+      oti_step: { Args: { owner_id: string; bid: string; payload: Json }; Returns: Json };
       directory_request: { Args: { payload: Json }; Returns: Json };
       commit_ai_intake: {
         Args: {
