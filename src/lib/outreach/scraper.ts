@@ -147,6 +147,36 @@ export function extractVisibleText(html: string): string {
   return decodeHtmlEntities(stripped).replace(/\s+/g, " ").trim();
 }
 
+// Public organization and contactPoint records can carry the only plain-text
+// address on a page. Read explicit JSON-LD fields without running page scripts.
+function collectStructuredEmails(html: string, found: Set<string>) {
+  const blocks =
+    /<script\b[^>]*?\stype\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script\s*>/gi;
+  for (const block of html.matchAll(blocks)) {
+    const pending: unknown[] = [];
+    try {
+      pending.push(JSON.parse(block[1]));
+    } catch {
+      continue;
+    }
+    while (pending.length) {
+      const node = pending.pop();
+      if (!node || typeof node !== "object") continue;
+      for (const [key, value] of Object.entries(node)) {
+        if (key === "email") {
+          for (const address of Array.isArray(value) ? value : [value]) {
+            if (typeof address === "string") {
+              addIfCleanEmail(address.trim().replace(/^mailto:/i, ""), found);
+            }
+          }
+        } else if (value && typeof value === "object") {
+          pending.push(value);
+        }
+      }
+    }
+  }
+}
+
 export function extractEmailsFromHtml(html: string): string[] {
   const found = new Set<string>();
 
@@ -165,12 +195,18 @@ export function extractEmailsFromHtml(html: string): string[] {
     addIfCleanEmail(textMatch[0], found);
   }
 
+  collectStructuredEmails(html, found);
   // 优先将个人决策人邮箱排在前面，info@/hello@/support@ 等通用邮箱排在后面
   return prioritizePersonalEmails(Array.from(found));
 }
 
 function addIfCleanEmail(raw: string, target: Set<string>): void {
-  const candidate = decodeURIComponent(raw).trim().toLowerCase();
+  let candidate: string;
+  try {
+    candidate = decodeURIComponent(raw).trim().toLowerCase();
+  } catch {
+    return;
+  }
   if (!candidate || candidate.length > 160) return;
   if (!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(candidate)) return;
   if (IGNORED_EMAIL_EXTENSIONS.test(candidate)) return;
