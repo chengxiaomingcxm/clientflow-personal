@@ -1,3 +1,15 @@
+export const noEmail = "已确认官网，无公开邮箱";
+export function reviewLabel(decision: string) {
+  return (
+    new Map([
+      ["已确认邮箱", "官网及邮箱已确认"],
+      ["未找到", "未找到官网"],
+      ["访问失败", "官网访问失败"],
+      ["暂跳过", "暂时跳过"],
+      ["已确认官网", "官网已确认，待核对邮箱"],
+    ]).get(decision) ?? decision
+  );
+}
 export const headers =
   "客户编号,公司名称,国家,城市,优先级,跟进状态,下次跟进,下一步行动,主营业务,官网,联系人,职位,公开商务邮箱,电话,LinkedIn,现用系统,潜在需求（待验证）,判断依据,来源链接,核验日期,最近联系,备注".split(
     ",",
@@ -25,7 +37,14 @@ export type Candidate = {
   freight: boolean;
   email?: string;
 };
+export function autoMatch(company: Company, candidate: Candidate) {
+  const result = score(company, candidate);
+  return (
+    result.total >= 80 && !result.conflicts.length && !!result.matches.名称 && !!result.matches.电话
+  );
+}
 export type Review = {
+  emailOptions?: { email: string; source: string }[];
   candidate: Candidate;
   score: ReturnType<typeof score>;
   decision: string;

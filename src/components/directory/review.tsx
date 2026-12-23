@@ -1,7 +1,10 @@
+import { rankEmails, sameSite } from "@/lib/directory/email-priority";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
+  noEmail,
+  reviewLabel,
   score,
   mockCandidate,
   type Candidate,
@@ -70,7 +73,8 @@ export function ReviewPanel({
 }) {
   const c = item.snapshot,
     r = item.review;
-  const confirmed = r?.decision === "已确认官网" || r?.decision === "已确认邮箱";
+  const confirmed =
+    r?.decision === noEmail || r?.decision === "已确认官网" || r?.decision === "已确认邮箱";
   const [candidate, setCandidate] = useState<Candidate>(
     confirmed || (!finding && (r?.decision === "暂跳过" || r?.decision === "访问失败"))
       ? r.candidate
@@ -88,14 +92,12 @@ export function ReviewPanel({
           }),
   );
   const [draft, setDraft] = useState<{ email: string; source: string }>();
-  const { email, source } =
-    draft ??
-    (emailOptions.length === 1
-      ? emailOptions[0]
-      : {
-          email: r?.email || candidate.email || "",
-          source: r?.source || (simulated ? candidate.evidence : ""),
-        });
+  const ranked = rankEmails(emailOptions, candidate.url);
+  const { email, source } = draft ??
+    ranked[0] ?? {
+      email: r?.email || candidate.email || "",
+      source: r?.source || (simulated ? candidate.evidence : ""),
+    };
   const [note, setNote] = useState("");
   const result = score(c, candidate);
   function decide(decision: string) {
@@ -105,7 +107,19 @@ export function ReviewPanel({
       !window.confirm("证据不足或存在冲突，是否仍按人工核实结果确认？")
     )
       return;
-    save({ candidate, decision, email, source, error: note });
+    if (
+      decision === noEmail &&
+      email.trim() &&
+      !window.confirm("已有候选或手填邮箱，仍要标记无公开邮箱并继续吗？")
+    )
+      return;
+    save({
+      candidate,
+      decision,
+      email: decision === noEmail ? "" : email,
+      source: decision === noEmail ? "" : source,
+      error: note,
+    });
   }
   return (
     <div className="grid gap-5 text-sm lg:grid-cols-[2fr_3fr]">
@@ -125,8 +139,8 @@ export function ReviewPanel({
         <Details company={c} />
         {[...item.history, ...(r ? [r] : [])].map((v, i) => (
           <p key={i} className="border-t pt-2 break-all">
-            {new Date(v.time).toLocaleString()} · {v.decision} · {v.candidate.url} {v.email}{" "}
-            {v.source} {v.error}
+            {new Date(v.time).toLocaleString()} · {reviewLabel(v.decision)} · {v.candidate.url}{" "}
+            {v.email} {v.source} {v.error}
           </p>
         ))}
       </div>
@@ -176,7 +190,7 @@ export function ReviewPanel({
         {item.undone ? (
           <p>已撤销</p>
         ) : confirmed ? (
-          r.decision === "已确认官网" ? (
+          r.decision === "已确认官网" || r.decision === noEmail ? (
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between">
                 <strong>第二步 · 核对邮箱</strong>
@@ -191,19 +205,34 @@ export function ReviewPanel({
                 )}
               </div>
               <p role="status">{mailStatus}</p>
-              {emailOptions.length > 1 &&
-                emailOptions.map((o) => (
-                  <Button
-                    key={o.email + o.source}
-                    variant="outline"
-                    onClick={() => {
-                      setDraft(o);
-                    }}
-                  >
-                    {o.email}
-                  </Button>
-                ))}
-              <label>
+              {!draft && ranked.length > 0 && (
+                <p className="font-medium text-primary">已按优先级自动选择 {email}</p>
+              )}
+              {!simulated && email.includes("@") && !sameSite(email, candidate.url) && (
+                <p
+                  role="alert"
+                  className="rounded-md border border-destructive p-2 text-destructive"
+                >
+                  邮箱域名与官网不同，请核实该邮箱属于这家企业后再确认。
+                </p>
+              )}
+              {ranked.length > 1 && (
+                <div className="flex flex-wrap gap-2">
+                  {ranked.map((o) => (
+                    <Button
+                      key={o.email + o.source}
+                      aria-pressed={email === o.email}
+                      variant={email === o.email ? "default" : "outline"}
+                      onClick={() => {
+                        setDraft(o);
+                      }}
+                    >
+                      {o.email}
+                    </Button>
+                  ))}
+                </div>
+              )}
+              <label className="block">
                 公开商务邮箱
                 <Input
                   readOnly={simulated}
@@ -224,7 +253,18 @@ export function ReviewPanel({
                 onClick={() => decide("已确认邮箱")}
               >
                 确认邮箱并继续
-              </Button>
+              </Button>{" "}
+              {r.decision === noEmail ? (
+                <p>已标记无公开邮箱，找到后可补录。</p>
+              ) : (
+                <Button
+                  variant="outline"
+                  disabled={mailStatus === "正在查找公开邮箱…"}
+                  onClick={() => decide(noEmail)}
+                >
+                  无公开邮箱，下一家
+                </Button>
+              )}
             </div>
           ) : (
             <p>官网与邮箱均已确认</p>

@@ -1,9 +1,20 @@
+import { rankEmails } from "./email-priority";
 import "server-only";
 import { discoverAgencyLeads } from "@/lib/outreach/discovery";
-import { clean, companyName, street, phone, score, type Company, type Candidate } from "./model";
+import {
+  autoMatch,
+  clean,
+  companyName,
+  street,
+  phone,
+  score,
+  type Company,
+  type Candidate,
+} from "./model";
 import { visitSite, allowedSite } from "./public-site";
 
 export type Finding = {
+  emailOptions?: { email: string; source: string }[];
   candidate: Candidate;
   points: number;
   pages: string[];
@@ -90,6 +101,10 @@ export function evaluate(
     })
     .sort((a, b) => b.points - a.points);
   return {
+    emailOptions: rankEmails(
+      pages.flatMap((p) => p.emails.map((email) => ({ email, source: p.url }))),
+      url,
+    ).slice(0, 20),
     candidate: results[0].candidate,
     points: results[0].points,
     pages: results.map((p) => p.page),
@@ -121,7 +136,7 @@ export async function step(
     return;
   }
   const kind = url ? "site" : "search";
-  const token = kind + ":" + (url || qs[t.round]);
+  const token = url ? "site:v2:" + url : "search:" + qs[t.round];
   const reservation = (await request("reserve", { kind, token })) as {
     cached: Finding["pages"] | Awaited<ReturnType<typeof visitSite>> | null;
     blocked?: boolean;
@@ -178,7 +193,8 @@ export async function step(
     }
   }
   const best = t.findings[0];
-  if (best?.points >= 80 && !score(c, best.candidate).conflicts.length) t.queue = [];
-  if (!t.queue.length && (t.round >= qs.length || best?.points >= 80))
+  const strong = best && autoMatch(c, best.candidate);
+  if (strong) t.queue = [];
+  if (!t.queue.length && (t.round >= qs.length || strong))
     t.state = t.findings.length ? "待复核" : t.error ? "failed" : "未找到";
 }

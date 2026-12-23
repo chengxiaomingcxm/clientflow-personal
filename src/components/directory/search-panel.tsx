@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import type { Run } from "@/lib/directory/search";
-import type { Item } from "@/lib/directory/model";
+import { autoMatch, noEmail, type Item } from "@/lib/directory/model";
 import { Button } from "@/components/ui/button";
 import { ReviewPanel } from "./review";
 
@@ -17,10 +17,16 @@ async function call<T>(batch: string, op: string, params: object = {}): Promise<
 export function SearchPanel({
   batch,
   item,
+  items,
+  onUpdated,
+  onComplete,
   save,
 }: {
   batch: string;
   item: Item;
+  items: Item[];
+  onUpdated: (item: Item) => void;
+  onComplete: () => void;
 
   save: (review: unknown, after?: () => void) => void;
 }) {
@@ -58,6 +64,23 @@ export function SearchPanel({
       generation.current = -1;
     };
   }, [batch]);
+
+  function candidates(r: Run) {
+    return items.filter((i) => {
+      const t = r.tasks[i.snapshot.key],
+        f = t?.findings?.[0];
+      return (
+        !i.undone &&
+        !i.review &&
+        !i.snapshot.verified &&
+        !i.snapshot.fields.官网 &&
+        t?.state === "待复核" &&
+        f &&
+        autoMatch(i.snapshot, f.candidate)
+      );
+    });
+  }
+  type Result = { updated?: Item; manual?: boolean };
   async function execute(op: string) {
     if (op === "cancel" && !confirm("取消本批剩余搜索？已消耗的次数和候选会保留。")) return;
     const ticket = ++generation.current;
@@ -65,6 +88,23 @@ export function SearchPanel({
     setMsg("");
     try {
       let current = run;
+      const tried = new Set<string>();
+      async function backfill(r: Run) {
+        const targets = candidates(r).filter((i) => !tried.has(i.snapshot.key));
+        for (const [n, i] of targets.entries()) {
+          if (ticket !== generation.current) return;
+          setMsg("正在补处理高分官网 " + (n + 1) + " / " + targets.length);
+          const result = await call<Result>(batch, "backfill", { key: i.snapshot.key });
+          if (ticket !== generation.current) return;
+          if (result.updated) onUpdated(result.updated);
+        }
+        setMsg("批量处理结束，请核对邮箱并补查未处理的官网");
+        onComplete();
+      }
+      if (op === "backfill" && current) {
+        await backfill(current);
+        return;
+      }
       if (op === "start") {
         const p = await call<{
           count: number;
@@ -86,7 +126,7 @@ export function SearchPanel({
               p.hits +
               " 条。预计费用上限 " +
               (p.price === null ? "未知，未配置单价" : "$" + (p.price * p.ceiling).toFixed(4)) +
-              "。确认启动真实 Serper 搜索？",
+              "。满 80 分且名称、电话匹配、无冲突时自动保存官网并提取邮箱。确认启动真实 Serper 搜索？",
           )
         )
           return;
@@ -96,9 +136,17 @@ export function SearchPanel({
       setRun(current);
       if (current?.status !== "running") return;
       while (ticket === generation.current) {
-        const next = await call<Run>(batch, "tick");
+        const next = await call<Run & Result>(batch, "tick", { auto: true });
         if (ticket !== generation.current) break;
+        if (next.updated) {
+          tried.add(next.updated.snapshot.key);
+          onUpdated(next.updated);
+        }
         setRun(next);
+        if (next.status === "done") {
+          await backfill(next);
+          break;
+        }
         if (next.status !== "running") break;
         if (JSON.stringify(current.tasks) === JSON.stringify(next.tasks))
           await new Promise((resolve) => setTimeout(resolve, 1200));
@@ -111,8 +159,14 @@ export function SearchPanel({
     }
   }
   const task = run?.tasks[key];
+  const optionsFor = (url?: string) =>
+    url ? task?.findings?.find((f) => f.candidate.url === url)?.emailOptions : undefined;
+  const options =
+    emails[key] ?? item.review?.emailOptions ?? optionsFor(item.review?.candidate.url);
   const confirmed =
-    item.review?.decision === "已确认官网" || item.review?.decision === "已确认邮箱";
+    item.review?.decision === noEmail ||
+    item.review?.decision === "已确认官网" ||
+    item.review?.decision === "已确认邮箱";
   const finding =
     confirmed || manual === key
       ? undefined
@@ -156,6 +210,13 @@ export function SearchPanel({
           </>
         )}
       </div>
+      <p className="text-sm text-muted-foreground">
+        ≥ 80 分且名称、电话匹配，无冲突时自动保存官网并提取邮箱。其余留待人工核验。请保持页面打开。
+      </p>
+      {run?.status === "done" &&
+        !busy &&
+        candidates(run).length > 0 &&
+        action("backfill", "补处理高分官网 · " + candidates(run).length + " 家")}
       {msg && <p role="status">{msg}</p>}
       {task?.error && <p>{task.error}</p>}
       {!confirmed &&
@@ -219,13 +280,23 @@ export function SearchPanel({
           else setPicked(key + finding.candidate.url);
         }}
         lookup={lookup}
-        mailStatus={mailStatus[key]}
+        mailStatus={
+          mailStatus[key] ??
+          (options?.length === 0 ? "未发现公开商务邮箱，请手动填写或标记无公开邮箱" : undefined)
+        }
 
         finding={finding?.candidate}
         item={item}
         simulated={false}
-        emailOptions={emails[key]}
-        save={(review) => save(review, review.decision === "已确认官网" ? lookup : undefined)}
+        emailOptions={options}
+        save={(review) =>
+          save(
+            review,
+            review.decision === "已确认官网" && !optionsFor(review.candidate.url)
+              ? lookup
+              : undefined,
+          )
+        }
       />
     </div>
   );

@@ -65,7 +65,10 @@ it("keeps a failed save, then advances through three companies without waiting f
           items,
           review: items,
           status: { status: "done", tasks },
-          emails: [{ email: "sales@" + key + ".example.org", source: "https://example.org" }],
+          emails: [
+            { email: "sales@" + key + ".example.org", source: "https://example.org" },
+            { email: "info@other.example.org", source: "https://example.org/contact" },
+          ],
         } as Record<string, unknown>
       )[op],
     );
@@ -76,7 +79,9 @@ it("keeps a failed save, then advances through three companies without waiting f
   for (const n of [1, 2, 3]) {
     await screen.findByDisplayValue("https://OTI-" + n + ".example.org");
     fireEvent.click(screen.getByText("确认官网并查找邮箱"));
-    await screen.findByDisplayValue("sales@OTI-" + n + ".example.org");
+    await screen.findByDisplayValue("info@other.example.org");
+    await screen.findByDisplayValue("https://example.org/contact");
+    expect(screen.getByRole("alert")).toBeTruthy();
     fireEvent.click(screen.getByText("确认邮箱并继续"));
     if (n === 1) {
       await screen.findByText("保存失败");

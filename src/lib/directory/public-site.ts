@@ -1,3 +1,4 @@
+import { isBusinessEmail } from "./email-priority";
 import "server-only";
 import { lookup } from "node:dns/promises";
 import http from "node:http";
@@ -109,12 +110,6 @@ export async function visitSite(input: string, emails: boolean) {
       : extractVisibleText(p.html)
           .slice(0, 24000)
           .replace(/[\w.+-]+@[\w.-]+/g, "[邮箱]"),
-    emails: emails
-      ? extractEmailsFromHtml(p.html).filter((a) =>
-          /^(info|hello|sales|contact|office|support|operations|ops|export|import|inquiry|enquiries|quotes?|pricing|rates|service|cs|freight|logistics|business|commercial|ocean|air)@/i.test(
-            a,
-          ),
-        )
-      : [],
+    emails: extractEmailsFromHtml(p.html).filter(isBusinessEmail),
   }));
 }

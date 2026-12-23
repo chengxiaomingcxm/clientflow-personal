@@ -3,7 +3,7 @@ import { directoryEnabled } from "@/lib/directory/feature";
 import { getCurrentUser } from "@/lib/auth/user";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { isPublicWebsiteUrl } from "@/lib/outreach/parsers";
-import { score, mockCandidate, type Item } from "@/lib/directory/model";
+import { noEmail, score, mockCandidate, type Item } from "@/lib/directory/model";
 import type { Json } from "@/types/database";
 const fields = z.record(z.string(), z.string().max(32767));
 const company = z
@@ -79,7 +79,15 @@ export async function POST(req: Request) {
     );
     const input = z
       .object({
-        decision: z.enum(["已确认官网", "已确认邮箱", "拒绝", "暂跳过", "未找到", "访问失败"]),
+        decision: z.enum([
+          noEmail,
+          "已确认官网",
+          "已确认邮箱",
+          "拒绝",
+          "暂跳过",
+          "未找到",
+          "访问失败",
+        ]),
         candidate: z.unknown(),
         email: z.string().optional(),
         source: z.string().optional(),
@@ -94,7 +102,7 @@ export async function POST(req: Request) {
     )?.simulated;
     if (simulated === undefined) return new Response(null, { status: 409 });
     const chosen = simulated ? mockCandidate(item.snapshot) : r.candidate;
-    const confirmation = ["已确认官网", "已确认邮箱", "拒绝"].includes(r.decision);
+    const confirmation = [noEmail, "已确认官网", "已确认邮箱", "拒绝"].includes(r.decision);
     const valid =
       simulated || !confirmation
         ? candidate.extend({ url: z.string(), evidence: z.string(), email: z.string().optional() })
@@ -121,9 +129,14 @@ export async function POST(req: Request) {
   if (error)
     return Response.json(
       {
-        error: /[\u4e00-\u9fff]/.test(error.message)
-          ? error.message
-          : "操作失败，请刷新并检查个人库迁移",
+        error:
+          p.op === "review" &&
+          (p.review as { decision: string }).decision === noEmail &&
+          error.message.includes("已写回")
+            ? "未保存，请先在正式库应用 20261225000000 邮箱状态迁移"
+            : /[\u4e00-\u9fff]/.test(error.message)
+              ? error.message
+              : "操作失败，请刷新并检查个人库迁移",
       },
       { status: 409 },
     );

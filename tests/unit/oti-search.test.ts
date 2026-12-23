@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { autoMatch } from "@/lib/directory/model";
 import { it, expect, vi } from "vitest";
 import { allowedSite, publicAddress, visitSite } from "@/lib/directory/public-site";
 import { discoverAgencyLeads } from "@/lib/outreach/discovery";
@@ -42,11 +43,20 @@ it("uses cached evidence and stops after a strong match without a paid query", a
     .mockResolvedValueOnce({ cached: [url, "https://other.example.org"] })
     .mockResolvedValueOnce({
       cached: [
-        { text: "Fixture Shipping freight Test PA 1 West St +1 555-010-1234", url, emails: [] },
+        {
+          text: "Fixture Shipping freight Test PA 1 West St +1 555-010-1234",
+          url,
+          emails: ["sales@example.org", "info@example.org"],
+        },
       ],
     });
   await step(company, task, request);
   await step(company, task, request);
+  expect(task.findings[0].emailOptions?.[0]).toEqual({ email: "info@example.org", source: url });
+  const match = task.findings[0].candidate;
+  expect(autoMatch(company, match)).toBe(true);
+  expect(autoMatch(company, { ...match, city: "", state: "", freight: false })).toBe(false);
+  expect(autoMatch(company, { ...match, state: "NJ" })).toBe(false);
   expect(task.queue).toEqual([]);
   expect(task.findings[0].points).toBe(100);
   expect(task.state).toBe("待复核");

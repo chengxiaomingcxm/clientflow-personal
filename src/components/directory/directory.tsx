@@ -3,6 +3,8 @@ import { useState, useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
+  noEmail,
+  reviewLabel,
   classify,
   type Entry,
   type ClientRef,
@@ -185,7 +187,10 @@ export function Directory({ searchEnabled = false }: { searchEnabled?: boolean }
     const decision = list[current]?.review?.decision;
     let message = decision === "已确认官网" ? "官网已保存，请核对邮箱" : "已保存";
     if (decision && decision !== "已确认官网") {
-      let next = list.findIndex((i, n) => n > current && needsReview(i));
+      const waiting = (i: Item) => !i.undone && i.review?.decision === "已确认官网";
+      let next = list.findIndex((i, n) => n > current && waiting(i));
+      if (next < 0) next = list.findIndex(waiting);
+      if (next < 0) next = list.findIndex((i, n) => n > current && needsReview(i));
       if (next < 0) next = list.findIndex(needsReview);
       if (next >= 0) {
         navigate(next);
@@ -345,7 +350,7 @@ export function Directory({ searchEnabled = false }: { searchEnabled?: boolean }
               {{
                 license: ["NVOCC", "FF", "both"],
                 missing: ["官网", "公开商务邮箱"],
-                status: ["未核验", "已确认官网", "已确认邮箱"],
+                status: [noEmail, "未核验", "已确认官网", "已确认邮箱"],
               }[k].map((v) => (
                 <option key={v} value={v}>
                   {v === "both" ? "双资质" : v}
@@ -513,7 +518,7 @@ export function Directory({ searchEnabled = false }: { searchEnabled?: boolean }
                 {items.map((v, i) => (
                   <option key={v.snapshot.key} value={i}>
                     {i + 1} · {v.snapshot.fields.公司名称} · {v.snapshot.key} ·{" "}
-                    {v.undone ? "已撤销" : v.review?.decision || "待复核"}
+                    {v.undone ? "已撤销" : reviewLabel(v.review?.decision || "待复核")}
                   </option>
                 ))}
               </select>
@@ -540,12 +545,55 @@ export function Directory({ searchEnabled = false }: { searchEnabled?: boolean }
               />
               <span>{remaining ? "待核验 " + remaining + " 家" : "本批已处理完毕"}</span>
             </div>
+            <div className="flex flex-wrap gap-2 text-xs" aria-label="核验结果统计">
+              {["已确认邮箱", noEmail, "未找到", "访问失败", "暂跳过", "拒绝"].map((decision) => {
+                const count = items.filter(
+                  (i) => !i.undone && i.review?.decision === decision,
+                ).length;
+                return count > 0 ? (
+                  <span className="rounded-md bg-muted px-2 py-1" key={decision}>
+                    {reviewLabel(decision)} · {count} 家
+                  </span>
+                ) : null;
+              })}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {["待人工查官网", "待核对邮箱"].map((label, n) => {
+                const matches = items
+                  .map((i, j) =>
+                    !i.undone && (n ? i.review?.decision === "已确认官网" : !i.review) ? j : -1,
+                  )
+                  .filter((j) => j >= 0);
+                return (
+                  <Button
+                    key={label}
+                    variant="outline"
+                    disabled={!matches.length}
+                    onClick={() => navigate(matches.find((j) => j > index) ?? matches[0])}
+                  >
+                    {label} · {matches.length} 家
+                  </Button>
+                );
+              })}
+            </div>
             {searchEnabled && !batch.simulated && !item.undone ? (
               <SearchPanel
                 key={batch.id}
                 batch={batch.id}
                 item={item}
-
+                items={items}
+                onUpdated={(updated) =>
+                  setItems((prev) =>
+                    prev.map((i) =>
+                      i.snapshot.key === updated.snapshot.key && !i.undone && !i.review
+                        ? updated
+                        : i,
+                    ),
+                  )
+                }
+                onComplete={() =>
+                  void load(offset, active).catch(() => setNotice("请重新查询名录"))
+                }
                 save={(review, after) =>
                   run(async () => {
                     await save(review);

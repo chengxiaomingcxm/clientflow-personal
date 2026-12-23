@@ -131,10 +131,24 @@ it("runs isolated migrations, prevents stale updates, protects simulation and sa
       await api("review", approve);
       await expect(api("review", approve)).rejects.toThrow("记录已变化");
       expect(await api("list")).toMatchObject({ total: simulated ? 1 : 0 });
+      const missing = { ...review, decision: "已确认官网，无公开邮箱" };
+      await expect(
+        api("review", {
+          batch,
+          key,
+          previous: review,
+          review: { ...missing, email: "invented@example.org" },
+        }),
+      ).rejects.toThrow("邮箱须留空");
+      await api("review", { batch, key, previous: review, review: missing });
+      expect(await api("items", { batch })).toMatchObject([{ review: missing }]);
+      expect(await api("list", { status: missing.decision })).toMatchObject({
+        total: simulated ? 0 : 1,
+      });
       await api("review", {
         batch,
         key,
-        previous: review,
+        previous: missing,
         review: {
           ...review,
           decision: "已确认邮箱",
