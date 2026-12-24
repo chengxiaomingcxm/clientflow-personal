@@ -79,10 +79,12 @@ export function ReviewPanel({
   const r = item.review;
   const topFinding = findings[0];
 
+  const usableTopFinding = topFinding && topFinding.points >= 30 ? topFinding : undefined;
+
   const initialCandidate: Candidate = simulated
     ? mockCandidate(c)
     : (r?.candidate ??
-      topFinding?.candidate ?? {
+      usableTopFinding?.candidate ?? {
         url: c.fields.官网 || "",
         evidence: c.fields.官网 || "",
         name: c.fields.公司名称 || "",
@@ -94,9 +96,13 @@ export function ReviewPanel({
       });
 
   const [selectedFindingUrl, setSelectedFindingUrl] = useState(
-    r?.candidate?.url || topFinding?.candidate.url || "",
+    r?.candidate?.url || usableTopFinding?.candidate.url || "",
   );
-  const [urlInput, setUrlInput] = useState(initialCandidate.url || "");
+  const [urlInput, setUrlInput] = useState(
+    r?.decision && ["未找到", "暂跳过", "拒绝"].includes(r.decision)
+      ? ""
+      : initialCandidate.url || "",
+  );
 
   const mergedOptions = rankEmails(
     [

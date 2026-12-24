@@ -63,6 +63,7 @@ export function Directory({ searchEnabled = false }: { searchEnabled?: boolean }
   const [items, setItems] = useState<Item[]>([]);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
+  const [batchNotice, setBatchNotice] = useState("");
   const [showImportDrawer, setShowImportDrawer] = useState(false);
   const [preview, setPreview] = useState<ReturnType<typeof classify>>([]);
   const [errors, setErrors] = useState<string[]>([]);
@@ -178,6 +179,7 @@ export function Directory({ searchEnabled = false }: { searchEnabled?: boolean }
     setBatch(job);
     setAutoStartBatchId(shouldAutoStart ? job.id : null);
     setItems(list);
+    setBatchNotice("");
     setTopPushMessage(null);
     requestAnimationFrame(() =>
       workspaceRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" }),
@@ -219,7 +221,9 @@ export function Directory({ searchEnabled = false }: { searchEnabled?: boolean }
         },
       });
       setItems(list);
-      setNotice(`已标记「${target.snapshot.fields.公司名称}」为${decision}`);
+      setBatchNotice(
+        `✓ 已标记「${target.snapshot.fields.公司名称}」为${decision}，已自动切换下一家`,
+      );
       void load(offset, active).catch(() => undefined);
       return;
     }
@@ -262,7 +266,9 @@ export function Directory({ searchEnabled = false }: { searchEnabled?: boolean }
           },
         });
         setItems(latestList);
-        setNotice(`已保存「${target.snapshot.fields.公司名称}」官网与邮箱`);
+        setBatchNotice(
+          `✓ 已保存「${target.snapshot.fields.公司名称}」官网与邮箱，已自动切换下一家`,
+        );
       } else if (latestItem.review?.decision === "已确认官网") {
         try {
           latestList = await api<Item[]>("review", {
@@ -279,12 +285,14 @@ export function Directory({ searchEnabled = false }: { searchEnabled?: boolean }
         } catch {
           // 若旧库未应用 20261225 迁移，保留已确认官网状态
         }
-        setNotice(`已保存「${target.snapshot.fields.公司名称}」官网（暂无邮箱）`);
+        setBatchNotice(
+          `✓ 已保存「${target.snapshot.fields.公司名称}」官网（暂无邮箱），已自动切换下一家`,
+        );
       }
 
       void load(offset, active).catch(() => undefined);
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "保存失败");
+      setBatchNotice(error instanceof Error ? error.message : "保存失败");
     }
   }
 
@@ -304,7 +312,7 @@ export function Directory({ searchEnabled = false }: { searchEnabled?: boolean }
       },
     });
     setItems(list);
-    setNotice(`已将「${target.snapshot.fields.公司名称}」的商务邮箱切换为 ${email}`);
+    setBatchNotice(`✓ 已将「${target.snapshot.fields.公司名称}」的商务邮箱切换为 ${email}`);
     void load(offset, active).catch(() => undefined);
   }
 
@@ -831,6 +839,7 @@ export function Directory({ searchEnabled = false }: { searchEnabled?: boolean }
             searchEnabled={searchEnabled}
             autoStart={autoStartBatchId === batch.id}
             items={items}
+            batchNotice={batchNotice}
             onBatchItemsUpdated={(updatedList) => {
               const byKey = new Map(updatedList.map((u) => [u.snapshot.key, u]));
               setItems((prev) => prev.map((it) => byKey.get(it.snapshot.key) ?? it));

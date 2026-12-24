@@ -28,7 +28,7 @@ export function allowedSite(url: URL) {
     !url.port &&
     isPublicWebsiteUrl(url.href) &&
     !isDirectoryDomain(url.hostname) &&
-    !/(^|\.)(google|bing|yelp|panjiva|importgenius|importyeti|dnb|freightos|fmc\.gov|fmcsa\.dot\.gov|dot\.gov|distributionpublication|descartes|datamyne|yellowpages|whitepages|tariffaccess|zoominfo|mapquest|opencorporates|loadmatch|quicktransportsolutions|bizapedia|manta|buzzfile|chamberofcommerce|thomasnet|kompass|bbb|crunchbase|pitchbook|bloomberg|wikipedia|indeed|glassdoor|facebook|instagram|twitter|youtube|tiktok|x\.com)(\.|$)/i.test(
+    !/(^|\.)(google|bing|yelp|panjiva|importgenius|importyeti|dnb|freightos|fmc\.gov|fmcsa\.dot\.gov|dot\.gov|distributionpublication|descartes|datamyne|yellowpages|whitepages|tariffaccess|zoominfo|mapquest|opencorporates|loadmatch|quicktransportsolutions|bizapedia|manta|buzzfile|chamberofcommerce|thomasnet|kompass|bbb|crunchbase|pitchbook|bloomberg|wikipedia|indeed|glassdoor|facebook|instagram|twitter|youtube|tiktok|x\.com|dockflow|huodaitianyan|govtribe|exportgenius|volza|trademo|seair|portexaminer|importinfo)(\.|$)/i.test(
       url.hostname,
     )
   );

@@ -134,14 +134,16 @@ it("keeps a failed save, then finishes three manual items in simplified 2-field 
   fireEvent.change(mailInput2, { target: { value: "transeas.djp@djpowers.com" } });
   fireEvent.click(screen.getByRole("button", { name: "保存官网与邮箱并下一家" }));
 
-  // 自动前进到第 3 家并保存
+  // 自动前进到第 3 家：测试点击「没找到官网」自动移出待人工确认并就近展示批次提示
   await screen.findByDisplayValue("https://oti-3.example.org");
-  fireEvent.click(screen.getByRole("button", { name: "保存官网与邮箱并下一家" }));
+  fireEvent.click(screen.getByRole("button", { name: "没找到官网" }));
 
-  // 全部处理完成，3 家均进入「✅ 已自动完成 · 有邮箱 (3)」
   await waitFor(() => {
-    expect(screen.getByRole("button", { name: /已自动完成 · 有邮箱 \(3\)/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /已自动完成 · 有邮箱 \(2\)/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /未找到 \/ 已跳过 \(1\)/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /待人工确认 \(0\)/ })).toBeTruthy();
   });
+  expect(screen.getByText(/已标记「Company 3」为未找到，已自动切换下一家/)).toBeTruthy();
   expect(items[1].review).toMatchObject({
     email: "transeas.djp@djpowers.com",
     source: "https://oti-2.example.org",

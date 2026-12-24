@@ -20,7 +20,7 @@ async function callSearch<T>(batch: string, op: string, params: object = {}): Pr
   return body;
 }
 
-type ResultTab = "ready" | "website_only" | "manual";
+type ResultTab = "ready" | "website_only" | "manual" | "dismissed";
 
 function hasConfirmedEmail(item: Item): boolean {
   if (item.undone) return false;
@@ -32,6 +32,14 @@ function hasConfirmedEmail(item: Item): boolean {
 function hasWebsiteOnly(item: Item): boolean {
   if (item.undone || hasConfirmedEmail(item)) return false;
   return item.review?.decision === noEmail || item.review?.decision === "已确认官网";
+}
+
+function isDismissedItem(item: Item): boolean {
+  if (item.undone || hasConfirmedEmail(item) || hasWebsiteOnly(item)) return false;
+  return Boolean(
+    item.review?.decision &&
+    ["未找到", "暂跳过", "拒绝", "访问失败"].includes(item.review.decision),
+  );
 }
 
 function getPendingAutoBackfill(list: Item[], r: Run | undefined): Item[] {
@@ -57,6 +65,7 @@ export function SearchPanel({
   searchEnabled,
   autoStart = false,
   items,
+  batchNotice,
   onBatchItemsUpdated,
   onComplete,
   onQuickSave,
@@ -69,6 +78,7 @@ export function SearchPanel({
   searchEnabled: boolean;
   autoStart?: boolean;
   items: Item[];
+  batchNotice?: string;
   onBatchItemsUpdated: (updated: Item[]) => void;
   onComplete: () => void;
   onQuickSave: (item: Item, payload: QuickSavePayload) => Promise<void>;
@@ -82,7 +92,9 @@ export function SearchPanel({
   const [activeTab, setActiveTab] = useState<ResultTab>(() =>
     items.some(hasConfirmedEmail)
       ? "ready"
-      : items.some((i) => !i.undone && !hasConfirmedEmail(i) && !hasWebsiteOnly(i))
+      : items.some(
+            (i) => !i.undone && !hasConfirmedEmail(i) && !hasWebsiteOnly(i) && !isDismissedItem(i),
+          )
         ? "manual"
         : "ready",
   );
@@ -100,8 +112,12 @@ export function SearchPanel({
 
   const readyItems = useMemo(() => items.filter(hasConfirmedEmail), [items]);
   const websiteOnlyItems = useMemo(() => items.filter(hasWebsiteOnly), [items]);
+  const dismissedItems = useMemo(() => items.filter(isDismissedItem), [items]);
   const manualItems = useMemo(
-    () => items.filter((i) => !i.undone && !hasConfirmedEmail(i) && !hasWebsiteOnly(i)),
+    () =>
+      items.filter(
+        (i) => !i.undone && !hasConfirmedEmail(i) && !hasWebsiteOnly(i) && !isDismissedItem(i),
+      ),
     [items],
   );
   const pendingBackfillCount = useMemo(
@@ -492,12 +508,33 @@ export function SearchPanel({
         >
           🔴 待人工确认 ({manualItems.length})
         </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant={activeTab === "dismissed" && !editingKey ? "default" : "outline"}
+          onClick={() => {
+            setEditingKey(null);
+            setActiveTab("dismissed");
+          }}
+        >
+          ⚪ 未找到 / 已跳过 ({dismissedItems.length})
+        </Button>
         {editingKey && (
           <Button type="button" size="sm" variant="secondary" onClick={() => setEditingKey(null)}>
             ← 返回列表
           </Button>
         )}
       </div>
+
+      {/* 批次内就近反馈条：点保存/没找到/跳过后立刻在当前视线内提示 */}
+      {batchNotice && (
+        <div
+          role="status"
+          className="rounded-lg border border-primary/30 bg-primary/5 px-3 py-2 text-xs font-medium text-foreground"
+        >
+          {batchNotice}
+        </div>
+      )}
 
       {/* 单条编辑态（从 Tab 1 / Tab 2 点修改/补填邮箱时展开） */}
       {editingItem ? (
@@ -680,6 +717,52 @@ export function SearchPanel({
                             补填邮箱
                           </Button>
                         </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )
+      ) : activeTab === "dismissed" ? (
+        /* Tab 4: 已标记未找到 / 暂跳过 / 拒绝 */
+        dismissedItems.length === 0 ? (
+          <div className="rounded-xl border border-dashed p-8 text-center text-sm text-muted-foreground">
+            暂无标记为「未找到」或「已跳过」的企业。
+          </div>
+        ) : (
+          <div className="overflow-x-auto rounded-xl border">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b bg-muted/40 text-xs text-muted-foreground">
+                <tr>
+                  <th className="px-3 py-2.5">公司名称</th>
+                  <th className="px-3 py-2.5">标记状态</th>
+                  <th className="px-3 py-2.5 text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {dismissedItems.map((entry) => {
+                  const key = entry.snapshot.key;
+                  return (
+                    <tr key={key} className="border-b last:border-b-0">
+                      <td className="px-3 py-2.5">
+                        <div className="font-medium">{entry.snapshot.fields.公司名称}</div>
+                        <div className="text-xs text-muted-foreground">{key}</div>
+                      </td>
+                      <td className="px-3 py-2.5 text-xs text-muted-foreground">
+                        {entry.review?.decision || "未找到"}
+                      </td>
+                      <td className="px-3 py-2.5 text-right">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-7 px-2.5 text-xs"
+                          onClick={() => setEditingKey(key)}
+                        >
+                          重新填写
+                        </Button>
                       </td>
                     </tr>
                   );
