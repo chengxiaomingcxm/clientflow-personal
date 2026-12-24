@@ -1,9 +1,10 @@
 // @vitest-environment node
+import { pickBestAutoEmail, rankEmails } from "@/lib/directory/email-priority";
 import { autoMatch } from "@/lib/directory/model";
 import { it, expect, vi } from "vitest";
 import { allowedSite, publicAddress, visitSite } from "@/lib/directory/public-site";
 import { discoverAgencyLeads } from "@/lib/outreach/discovery";
-import { step, newTask, queries } from "@/lib/directory/search";
+import { step, runCompanyTask, newTask, queries } from "@/lib/directory/search";
 vi.mock("@/lib/outreach/discovery", () => ({ discoverAgencyLeads: vi.fn() }));
 vi.mock("@/lib/directory/public-site", async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -30,6 +31,8 @@ it("filters directories and non-public addresses before collecting evidence", ()
     "https://linkedin.com",
     "http://www.fmc.gov",
     "https://maps.google.com",
+    "https://www.loadmatch.com",
+    "https://www.bizapedia.com",
     "http://localhost",
   ])
     expect(allowedSite(new URL(url))).toBe(false);
@@ -55,7 +58,10 @@ it("uses cached evidence and stops after a strong match without a paid query", a
   expect(task.findings[0].emailOptions?.[0]).toEqual({ email: "info@example.org", source: url });
   const match = task.findings[0].candidate;
   expect(autoMatch(company, match)).toBe(true);
-  expect(autoMatch(company, { ...match, city: "", state: "", freight: false })).toBe(false);
+  // 满 60 分且名称命中、无城市州冲突即自动通过（即便电话与登记号码略有差异）
+  expect(autoMatch(company, { ...match, phone: "9999999999" })).toBe(true);
+  // 低于 60 分或州冲突仍然拒绝自动匹配
+  expect(autoMatch(company, { ...match, phone: "", street: "", city: "", state: "" })).toBe(false);
   expect(autoMatch(company, { ...match, state: "NJ" })).toBe(false);
   expect(task.queue).toEqual([]);
   expect(task.findings[0].points).toBe(100);
@@ -107,4 +113,45 @@ it("prioritizes location pages and keeps same-domain department alternatives", a
       site,
     ),
   ).toEqual(["transeas.djp@djpowers.com"]);
+
+  const ranked = rankEmails(
+    [
+      { email: "sales@djpowers.com", source: site },
+      { email: "info@djpowers.com", source: site },
+      { email: "john.smith@djpowers.com", source: site },
+      { email: "ops@djpowers.com", source: site },
+      { email: "external@other.com", source: site },
+    ],
+    site,
+  );
+  expect(ranked.map((r) => r.email)).toEqual([
+    "ops@djpowers.com",
+    "john.smith@djpowers.com",
+    "info@djpowers.com",
+    "sales@djpowers.com",
+    "external@other.com",
+  ]);
+  expect(pickBestAutoEmail(ranked, site)?.email).toBe("ops@djpowers.com");
+  expect(pickBestAutoEmail([{ email: "ops@other.com", source: site }], site)).toBeUndefined();
+});
+
+it("completes multi-step search and site crawl in one runCompanyTask pass", async () => {
+  const task = newTask();
+  const url = "https://fixture.example.org";
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce({ cached: [url] })
+    .mockResolvedValueOnce({
+      cached: [
+        {
+          text: "Fixture Shipping freight Test PA 1 West St",
+          url,
+          emails: ["ops@fixture.example.org"],
+        },
+      ],
+    });
+  await runCompanyTask(company, task, request, Date.now() + 10_000);
+  expect(task.state).toBe("待复核");
+  expect(task.findings[0]?.points).toBe(70);
+  expect(task.findings[0]?.emailOptions?.[0]?.email).toBe("ops@fixture.example.org");
 });

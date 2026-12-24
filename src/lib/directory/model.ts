@@ -39,8 +39,12 @@ export type Candidate = {
 };
 export function autoMatch(company: Company, candidate: Candidate) {
   const result = score(company, candidate);
+  // 满 60 分且名称命中、且名称/城市州无冲突即自动通过（允许总机/800 电话与 FMC 登记号码略有差异）
   return (
-    result.total >= 80 && !result.conflicts.length && !!result.matches.名称 && !!result.matches.电话
+    result.total >= 60 &&
+    !!result.matches.名称 &&
+    !result.conflicts.includes("名称") &&
+    !result.conflicts.includes("城市及州")
   );
 }
 export type Review = {

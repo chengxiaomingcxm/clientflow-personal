@@ -1,31 +1,34 @@
+"use client";
+
+import { useState } from "react";
 import { z } from "zod";
-import { isPublicWebsiteUrl } from "@/lib/outreach/parsers";
-import { isBusinessEmail, rankEmails, sameSite } from "@/lib/directory/email-priority";
-import { useState, useRef, useId } from "react";
+
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { pickBestAutoEmail, rankEmails, sameSite } from "@/lib/directory/email-priority";
 import {
-  noEmail,
-  reviewLabel,
-  score,
   mockCandidate,
+  score,
   type Candidate,
-  type Item,
   type Company,
+  type Item,
 } from "@/lib/directory/model";
+import type { Finding } from "@/lib/directory/search";
+import { isPublicWebsiteUrl } from "@/lib/outreach/parsers";
+
 export function Details({ company }: { company: Company }) {
   return (
-    <details>
-      <summary className="cursor-pointer text-primary">
-        登记原文与跟进日志 ({company.logs.length})
+    <details className="text-xs">
+      <summary className="cursor-pointer text-muted-foreground hover:text-foreground">
+        查看登记原文与跟进日志 ({company.logs.length})
       </summary>
       {company.client && (
-        <a href={"/clients/" + company.client} className="underline">
-          查看关联客户
+        <a href={"/clients/" + company.client} className="mt-1 inline-block text-primary underline">
+          查看关联客户 ↗
         </a>
       )}
       {[company.fields, company.raw, ...company.logs].map((row, i) => (
-        <dl key={i} className="my-3 grid grid-cols-[38%_1fr] gap-2 border-t py-2 text-sm">
+        <dl key={i} className="my-2 grid grid-cols-[36%_1fr] gap-1.5 border-t py-2 text-xs">
           {Object.entries(row)
             .filter(([, v]) => v)
             .map(([k, v]) => (
@@ -39,342 +42,380 @@ export function Details({ company }: { company: Company }) {
     </details>
   );
 }
-const labels = {
-  url: "候选官网",
-  evidence: "证据页面",
-  name: "企业名或 DBA",
-  phone: "电话",
-  city: "城市",
-  state: "州",
-  street: "街道及门牌",
+
+export type QuickSavePayload = {
+  action: "save_contact" | "no_email" | "not_found" | "skip" | "reject";
+  url: string;
+  email: string;
+  source: string;
+  candidate: Candidate;
 };
+
+function normalizeInputUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return "https://" + trimmed;
+}
+
 export function ReviewPanel({
   item,
   simulated,
-  save,
-  finding,
+  findings = [],
   emailOptions = [],
   lookup,
   mailStatus,
-  onEdit,
+  onQuickSave,
 }: {
-  finding?: Candidate;
-  emailOptions?: { email: string; source: string }[];
   item: Item;
   simulated: boolean;
-  save: (review: {
-    decision: string;
-    candidate: Candidate;
-    email: string;
-    source: string;
-    error: string;
-  }) => void;
+  findings?: Finding[];
+  emailOptions?: { email: string; source: string }[];
   lookup?: () => void;
   mailStatus?: string;
-  onEdit?: () => void;
+  onQuickSave: (payload: QuickSavePayload) => Promise<void> | void;
 }) {
-  const c = item.snapshot,
-    r = item.review;
-  const confirmed =
-    r?.decision === noEmail || r?.decision === "已确认官网" || r?.decision === "已确认邮箱";
-  const [candidate, setCandidate] = useState<Candidate>(
-    confirmed || (!finding && (r?.decision === "暂跳过" || r?.decision === "访问失败"))
-      ? r.candidate
-      : simulated
-        ? mockCandidate(c)
-        : (finding ?? {
-            url: c.fields.官网 || "",
-            evidence: "",
-            name: "",
-            phone: "",
-            city: "",
-            state: "",
-            street: "",
-            freight: false,
-          }),
+  const c = item.snapshot;
+  const r = item.review;
+  const topFinding = findings[0];
+
+  const initialCandidate: Candidate = simulated
+    ? mockCandidate(c)
+    : (r?.candidate ??
+      topFinding?.candidate ?? {
+        url: c.fields.官网 || "",
+        evidence: c.fields.官网 || "",
+        name: c.fields.公司名称 || "",
+        phone: "",
+        city: "",
+        state: "",
+        street: "",
+        freight: true,
+      });
+
+  const [selectedFindingUrl, setSelectedFindingUrl] = useState(
+    r?.candidate?.url || topFinding?.candidate.url || "",
   );
-  const [draft, setDraft] = useState<{ email: string; source: string; explicitSource?: boolean }>();
-  const mailRef = useRef<HTMLInputElement>(null),
-    sourceRef = useRef<HTMLInputElement>(null);
-  const hintId = useId();
-  const ranked = rankEmails(emailOptions, candidate.url);
-  const { email, source: storedSource } = draft ??
-    ranked.find((o) => isBusinessEmail(o.email)) ?? {
-      email: r?.email || candidate.email || "",
-      source: r?.source || (simulated ? candidate.evidence : ""),
-    };
-  const source =
-    storedSource ||
-    (!draft?.explicitSource &&
-      ranked.find((o) => o.email.toLowerCase() === email.trim().toLowerCase())?.source) ||
-    "";
-  const validEmail = z.email().safeParse(email.trim()).success;
-  const validSource =
-    isPublicWebsiteUrl(source.trim()) && !new URL(source.trim()).hostname.endsWith(".invalid");
-  const hint = simulated
-    ? ""
-    : !email.trim()
-      ? "请选择或填写公开商务邮箱"
-      : !validEmail
-        ? "请检查邮箱格式"
-        : !source.trim()
-          ? "还需要邮箱来源网址。请粘贴显示该邮箱的页面链接。"
-          : !validSource
-            ? "请填写以 https:// 或 http:// 开头的公开网页地址"
-            : "";
-  function changeEmail(value: string) {
-    const found = ranked.find((o) => o.email.toLowerCase() === value.trim().toLowerCase());
-    setDraft({
-      email: value,
-      source: found?.source ?? (draft?.explicitSource ? source : ""),
-      explicitSource: !found && draft?.explicitSource,
-    });
-  }
-  const [showAll, setShowAll] = useState(false);
-  const [note, setNote] = useState("");
-  const result = score(c, candidate);
-  function decide(decision: string) {
-    if (
-      decision === "已确认官网" &&
-      (result.total < 60 || result.conflicts.length) &&
-      !window.confirm("证据不足或存在冲突，是否仍按人工核实结果确认？")
-    )
-      return;
-    if (
-      decision === noEmail &&
-      email.trim() &&
-      !window.confirm("已有候选或手填邮箱，仍要标记无公开邮箱并继续吗？")
-    )
-      return;
-    if (decision === "已确认邮箱" && hint) {
-      (validEmail ? sourceRef : mailRef).current?.focus();
-      return;
+  const [urlInput, setUrlInput] = useState(initialCandidate.url || "");
+
+  const mergedOptions = rankEmails(
+    [
+      ...emailOptions,
+      ...(r?.emailOptions ?? []),
+      ...(findings.find((f) => f.candidate.url === selectedFindingUrl)?.emailOptions ?? []),
+      ...(topFinding?.emailOptions ?? []),
+    ],
+    urlInput || initialCandidate.url,
+  );
+
+  const autoPicked = pickBestAutoEmail(mergedOptions, urlInput || initialCandidate.url);
+  const [emailInput, setEmailInput] = useState(
+    r?.email ||
+      c.fields.公开商务邮箱 ||
+      autoPicked?.email ||
+      (simulated ? initialCandidate.email || "" : ""),
+  );
+  const [emailSource, setEmailSource] = useState(
+    r?.source || autoPicked?.source || (simulated ? initialCandidate.evidence : ""),
+  );
+  const [formError, setFormError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  const normalizedUrl = normalizeInputUrl(urlInput);
+  const activeFinding = findings.find((f) => f.candidate.url === selectedFindingUrl);
+  const activeScore = activeFinding ? score(c, activeFinding.candidate) : r?.score;
+
+  const googleQuery = encodeURIComponent(
+    `"${c.raw.Name || c.fields.公司名称}" ${c.raw.City || ""} freight OR logistics`,
+  );
+  const linkedinQuery = encodeURIComponent(
+    `${c.raw.Name || c.fields.公司名称} freight OR logistics`,
+  );
+
+  function pickCandidate(f: Finding) {
+    setSelectedFindingUrl(f.candidate.url);
+    setUrlInput(f.candidate.url);
+    const best = pickBestAutoEmail(f.emailOptions ?? [], f.candidate.url);
+    if (best) {
+      setEmailInput(best.email);
+      setEmailSource(best.source);
     }
-    save({
-      candidate,
-      decision,
-      email: decision === noEmail ? "" : email.trim(),
-      source: decision === noEmail ? "" : source.trim(),
-      error: note,
-    });
+    setFormError("");
   }
+
+  async function submit(action: QuickSavePayload["action"]) {
+    setFormError("");
+    const cleanUrl = normalizedUrl;
+    const cleanEmail = emailInput.trim().toLowerCase();
+
+    if (action === "save_contact" || action === "no_email") {
+      if (!simulated) {
+        if (
+          !cleanUrl ||
+          !isPublicWebsiteUrl(cleanUrl) ||
+          new URL(cleanUrl).hostname.endsWith(".invalid")
+        ) {
+          setFormError("请填写有效的公开官网网址（如 https://company.com）");
+          return;
+        }
+        if (action === "save_contact" && cleanEmail && !z.email().safeParse(cleanEmail).success) {
+          setFormError("商务邮箱格式不正确，请检查后再保存");
+          return;
+        }
+      }
+    }
+
+    const baseCandidate: Candidate = simulated
+      ? mockCandidate(c)
+      : activeFinding && activeFinding.candidate.url === cleanUrl
+        ? activeFinding.candidate
+        : r?.candidate && r.candidate.url === cleanUrl
+          ? r.candidate
+          : {
+              url: cleanUrl || "https://unknown.local",
+              evidence: cleanUrl || "https://unknown.local",
+              name: c.raw.Name || c.fields.公司名称 || "",
+              phone: "",
+              city: "",
+              state: "",
+              street: "",
+              freight: true,
+            };
+
+    const resolvedSource =
+      emailSource.trim() && isPublicWebsiteUrl(emailSource.trim()) ? emailSource.trim() : cleanUrl;
+
+    setSubmitting(true);
+    try {
+      await onQuickSave({
+        action,
+        url: cleanUrl,
+        email: action === "no_email" ? "" : cleanEmail,
+        source: action === "no_email" ? "" : resolvedSource,
+        candidate: {
+          ...baseCandidate,
+          url: cleanUrl || baseCandidate.url,
+          evidence: baseCandidate.evidence || cleanUrl,
+        },
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   return (
-    <div className="grid gap-5 text-sm lg:grid-cols-[2fr_3fr]">
+    <div className="grid gap-5 rounded-xl border bg-card p-4 text-sm lg:grid-cols-[2fr_3fr]">
+      {/* 左侧：极简参考信息 */}
       <div className="min-w-0 space-y-3 rounded-lg bg-muted/40 p-4">
-        <h3 className="text-lg font-semibold">{c.fields.公司名称}</h3>
-        <p>
-          {c.key} · {c.raw.Nation} · {[c.raw.NVOCC, c.raw.FF].filter(Boolean).join(" / ")}
-        </p>
-        <p>
-          {[c.raw["Street 1"], c.raw["Street 2"], c.raw.City, c.raw.State, c.raw.Zip]
-            .filter(Boolean)
-            .join(", ")}
-        </p>
-        <p>
-          {c.raw.Phone} · {c.raw["License Number"]}
-        </p>
-        <Details company={c} />
-        {[...item.history, ...(r ? [r] : [])].map((v, i) => (
-          <p key={i} className="border-t pt-2 break-all">
-            {new Date(v.time).toLocaleString()} · {reviewLabel(v.decision)} · {v.candidate.url}{" "}
-            {v.email} {v.source} {v.error}
+        <div className="space-y-1">
+          <h3 className="text-base leading-snug font-semibold">{c.fields.公司名称}</h3>
+          <p className="text-xs text-muted-foreground">
+            {c.key} · {c.raw.Nation || c.fields.国家} ·{" "}
+            {[c.raw.NVOCC, c.raw.FF].filter(Boolean).join(" / ") || "OTI"}
           </p>
-        ))}
+          {(c.raw.City || c.raw.State) && (
+            <p className="text-xs text-muted-foreground">
+              {[c.raw.City, c.raw.State].filter(Boolean).join(", ")}
+            </p>
+          )}
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          <a
+            href={`https://www.google.com/search?q=${googleQuery}`}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center rounded-md border bg-background px-2.5 py-1.5 text-xs font-medium text-primary hover:bg-muted"
+          >
+            Google 搜这家公司 ↗
+          </a>
+          <a
+            href={`https://www.linkedin.com/search/results/people/?keywords=${linkedinQuery}`}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center rounded-md border bg-background px-2.5 py-1.5 text-xs font-medium hover:bg-muted"
+          >
+            LinkedIn 找决策人 ↗
+          </a>
+        </div>
+
+        <Details company={c} />
       </div>
-      <div className="min-w-0 space-y-3" onChangeCapture={confirmed ? undefined : onEdit}>
-        {confirmed ? (
-          <div className="space-y-1">
-            <strong>{simulated ? "模拟核验" : "官网已确认"}</strong>
-            <p className="break-all">{candidate.url}</p>
-          </div>
-        ) : (
-          <>
-            <p className="font-semibold">
-              {simulated ? "模拟数据 · 禁止用于联系" : "第一步 · 核对官网"} · {result.total} 分 ·{" "}
-              {result.total >= 80 ? "优先复核" : result.total >= 60 ? "人工判断" : "证据不足"}
-            </p>
-            <p>
-              {Object.entries(result.matches)
-                .map(([k, v]) => k + " +" + v)
-                .join(" · ")}
-            </p>
-            {result.conflicts.length > 0 && (
-              <p className="text-destructive">冲突项 {result.conflicts.join("、")}</p>
+
+      {/* 右侧：极简 2 栏（只保留官网 + 商务邮箱） */}
+      <div className="min-w-0 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold">
+              {simulated ? "模拟数据 · 仅测试" : "填写官网与商务邮箱"}
+            </span>
+            {activeScore && (
+              <span className="rounded-full border bg-muted/50 px-2 py-0.5 text-xs text-muted-foreground">
+                {activeScore.total} 分
+                {Object.keys(activeScore.matches).length > 0
+                  ? " · " + Object.keys(activeScore.matches).join("✓ ") + "✓"
+                  : ""}
+              </span>
             )}
-            <div className="grid gap-2 sm:grid-cols-2">
-              {(Object.keys(labels) as (keyof typeof labels)[]).map((k) => (
-                <label key={k} className={k === "street" ? "sm:col-span-2" : ""}>
-                  {labels[k]}
-                  <Input
-                    readOnly={simulated || confirmed}
-                    value={candidate[k] || ""}
-                    onChange={(e) => setCandidate({ ...candidate, [k]: e.target.value })}
-                  />
-                </label>
-              ))}
-            </div>
-            <label>
-              <input
-                type="checkbox"
-                disabled={simulated || confirmed}
-                checked={candidate.freight}
-                onChange={(e) => setCandidate({ ...candidate, freight: e.target.checked })}
-              />{" "}
-              页面明确提供货代服务
-            </label>
-          </>
-        )}
-        {item.undone ? (
-          <p>已撤销</p>
-        ) : confirmed ? (
-          r.decision === "已确认官网" || r.decision === noEmail ? (
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center justify-between">
-                <strong>第二步 · 核对邮箱</strong>
-                {lookup && (
+          </div>
+          {lookup && normalizedUrl && !simulated && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={mailStatus === "正在查找公开邮箱…"}
+              onClick={lookup}
+            >
+              {mailStatus === "正在查找公开邮箱…" ? "查找中…" : "重新扫描官网邮箱"}
+            </Button>
+          )}
+        </div>
+
+        {findings.length > 0 && !simulated && (
+          <div className="space-y-1.5">
+            <p className="text-xs text-muted-foreground">搜到的候选网址（点击快选）：</p>
+            <div className="flex flex-wrap gap-1.5">
+              {findings.slice(0, 4).map((f) => (
+                <div key={f.candidate.url} className="inline-flex items-center gap-1">
                   <Button
-                    variant="outline"
-                    disabled={mailStatus === "正在查找公开邮箱…"}
-                    onClick={lookup}
+                    type="button"
+                    size="sm"
+                    variant={selectedFindingUrl === f.candidate.url ? "default" : "outline"}
+                    onClick={() => pickCandidate(f)}
+                    className="h-7 px-2.5 text-xs"
                   >
-                    {mailStatus ? "重新查找" : "查找官网邮箱"}
+                    {f.points} 分 · {f.candidate.url.replace(/^https?:\/\/(www\.)?/, "")}
                   </Button>
-                )}
-              </div>
-              {(!email.trim() ||
-                mailStatus === "正在查找公开邮箱…" ||
-                mailStatus?.includes("失败")) && <p role="status">{mailStatus}</p>}
-              {!draft && email && ranked.length > 0 && (
-                <p className="font-medium text-primary">已按优先级自动选择 {email}</p>
-              )}
-              {!simulated && validEmail && !sameSite(email.trim(), candidate.url) && (
-                <p
-                  role="alert"
-                  className="rounded-md border border-destructive p-2 text-destructive"
-                >
-                  邮箱域名与官网不同，请核实该邮箱属于这家企业后再确认。
-                </p>
-              )}
-              {(ranked.length > 1 || (ranked.length === 1 && (draft || !email))) && (
-                <div className="flex flex-wrap gap-2">
-                  {(showAll ? ranked : ranked.slice(0, 4)).map((o) => (
-                    <Button
-                      key={o.email + o.source}
-                      aria-pressed={email === o.email}
-                      variant={email === o.email ? "default" : "outline"}
-                      onClick={() => {
-                        setDraft(o);
-                      }}
-                    >
-                      {o.email}
-                    </Button>
-                  ))}
-                  {ranked.length > 4 && (
-                    <Button variant="ghost" onClick={() => setShowAll(!showAll)}>
-                      {showAll ? "收起" : "查看全部 " + ranked.length + " 个候选"}
-                    </Button>
-                  )}
-                </div>
-              )}
-              <label className="block">
-                公开商务邮箱
-                <Input
-                  readOnly={simulated}
-                  ref={mailRef}
-                  aria-describedby={hintId}
-                  autoComplete="off"
-                  value={email}
-                  onChange={(e) => changeEmail(e.target.value)}
-                />
-              </label>
-              <label className="block">
-                邮箱来源网址（必填）
-                <Input
-                  readOnly={simulated}
-                  ref={sourceRef}
-                  aria-describedby={hintId}
-                  placeholder="https://…/contact"
-                  value={source}
-                  onChange={(e) =>
-                    setDraft({ email, source: e.target.value, explicitSource: true })
-                  }
-                />
-              </label>
-              {!simulated && (
-                <div className="space-y-2">
-                  <p
-                    id={hintId}
-                    role="status"
-                    className={
-                      hint ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground"
-                    }
+                  <a
+                    href={f.candidate.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="px-1 text-xs text-primary underline"
                   >
-                    {hint || "请核对邮箱和来源网址"}
-                  </p>
-                  {!source.trim() && (
-                    <div className="flex flex-wrap gap-2">
-                      <Button
-                        variant="outline"
-                        onClick={() =>
-                          setDraft({ email, source: candidate.url, explicitSource: true })
-                        }
-                      >
-                        邮箱在官网首页
-                      </Button>
-                      {candidate.evidence && candidate.evidence !== candidate.url && (
-                        <Button
-                          variant="outline"
-                          title={candidate.evidence}
-                          onClick={() =>
-                            setDraft({ email, source: candidate.evidence, explicitSource: true })
-                          }
-                        >
-                          邮箱在官网证据页
-                        </Button>
-                      )}
-                    </div>
-                  )}
+                    ↗
+                  </a>
                 </div>
-              )}
-              <Button onClick={() => decide("已确认邮箱")}>确认邮箱并继续</Button>{" "}
-              {r.decision === noEmail ? (
-                <p>已标记无公开邮箱，找到后可补录。</p>
-              ) : (
-                <Button
-                  variant="outline"
-                  disabled={mailStatus === "正在查找公开邮箱…"}
-                  onClick={() => decide(noEmail)}
-                >
-                  无公开邮箱，下一家
-                </Button>
-              )}
+              ))}
             </div>
-          ) : (
-            <p>官网与邮箱均已确认</p>
-          )
-        ) : (
-          <>
-            <Input
-              placeholder="判断依据、失败原因或备注"
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-            />
-            <div className="flex flex-wrap gap-2">
-              {["已确认官网", "拒绝", "暂跳过", "未找到", "访问失败"].map((v, i) => (
-                <Button key={v} variant={i ? "outline" : "default"} onClick={() => decide(v)}>
-                  {
-                    [
-                      lookup ? "确认官网并查找邮箱" : "确认官网并继续",
-                      "拒绝并继续",
-                      "跳过此企业",
-                      "未找到官网",
-                      "网站打不开",
-                    ][i]
+          </div>
+        )}
+
+        {/* 字段 1：官网 */}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between">
+            <label className="text-xs font-medium">官网</label>
+            {normalizedUrl && isPublicWebsiteUrl(normalizedUrl) && (
+              <a
+                href={normalizedUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="text-xs text-primary underline"
+              >
+                打开官网 ↗
+              </a>
+            )}
+          </div>
+          <Input
+            readOnly={simulated}
+            placeholder="https://example-freight.com"
+            value={urlInput}
+            onChange={(e) => {
+              setUrlInput(e.target.value);
+              setFormError("");
+            }}
+          />
+        </div>
+
+        {/* 字段 2：商务邮箱 */}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between">
+            <label className="text-xs font-medium">商务邮箱（选填，留空则仅保存官网）</label>
+            {mailStatus && <span className="text-xs text-muted-foreground">{mailStatus}</span>}
+          </div>
+          {mergedOptions.length > 0 && !simulated && (
+            <div className="flex flex-wrap gap-1.5">
+              {mergedOptions.slice(0, 5).map((opt) => (
+                <Button
+                  key={opt.email + opt.source}
+                  type="button"
+                  size="sm"
+                  variant={
+                    emailInput.toLowerCase() === opt.email.toLowerCase() ? "default" : "outline"
                   }
+                  onClick={() => {
+                    setEmailInput(opt.email);
+                    setEmailSource(opt.source);
+                    setFormError("");
+                  }}
+                  className="h-7 px-2.5 text-xs"
+                >
+                  {opt.email}
                 </Button>
               ))}
             </div>
-          </>
+          )}
+          <Input
+            readOnly={simulated}
+            placeholder="ops@company.com / info@company.com"
+            value={emailInput}
+            onChange={(e) => {
+              const val = e.target.value;
+              setEmailInput(val);
+              const matched = mergedOptions.find(
+                (o) => o.email.toLowerCase() === val.trim().toLowerCase(),
+              );
+              setEmailSource(matched?.source ?? "");
+              setFormError("");
+            }}
+          />
+          {!simulated &&
+            emailInput.trim() &&
+            normalizedUrl &&
+            !sameSite(emailInput.trim(), normalizedUrl) && (
+              <p className="text-xs text-amber-600 dark:text-amber-400">
+                提示：邮箱域名与官网不同，确认属于这家公司再保存即可。
+              </p>
+            )}
+        </div>
+
+        {formError && (
+          <p role="alert" className="text-xs text-destructive">
+            {formError}
+          </p>
+        )}
+
+        {item.undone ? (
+          <p className="text-xs text-muted-foreground">该记录已撤销</p>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <Button
+              type="button"
+              disabled={submitting}
+              onClick={() => void submit(emailInput.trim() ? "save_contact" : "no_email")}
+            >
+              {submitting
+                ? "保存中…"
+                : emailInput.trim()
+                  ? "保存官网与邮箱并下一家"
+                  : "仅保存官网并下一家"}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={submitting}
+              onClick={() => void submit("not_found")}
+            >
+              没找到官网
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={submitting}
+              onClick={() => void submit("skip")}
+            >
+              暂跳过
+            </Button>
+          </div>
         )}
       </div>
     </div>

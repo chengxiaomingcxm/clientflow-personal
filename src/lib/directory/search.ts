@@ -112,6 +112,31 @@ export function evaluate(
     time: pages[0].collectedAt ?? new Date().toISOString(),
   };
 }
+function domainAffinity(c: Company, origin: string): number {
+  try {
+    const host = new URL(origin).hostname.replace(/^www\./, "").toLowerCase();
+    const label = host.split(".")[0] ?? "";
+    const target = companyName(c.raw.Name || c.fields.公司名称);
+    if (!label || !target) return 0;
+    if (target === label) return 100;
+    if (target.includes(label) && label.length >= 4) return 70;
+    if (label.includes(target.slice(0, 6)) && target.length >= 6) return 60;
+    const words = (c.raw.Name || c.fields.公司名称)
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter(
+        (w) =>
+          w.length >= 3 &&
+          !/^(inc|llc|corp|ltd|usa|intl|international|freight|logistics|cargo|shipping|transport|express|global|group|services)$/.test(
+            w,
+          ),
+      );
+    return words.reduce((acc, w) => acc + (label.includes(w) ? 25 : 0), 0);
+  } catch {
+    return 0;
+  }
+}
+
 export function newTask(): Task {
   return { calls: 0, round: 0, queue: [], seen: [], findings: [], state: "pending", failures: 0 };
 }
@@ -164,7 +189,7 @@ export async function step(
           discoverAgencyLeads({
             provider: "serper",
             query: qs[t.round],
-            maxResults: 5,
+            maxResults: 8,
           }),
         );
         if (!result.ok) throw Error(result.message);
@@ -175,7 +200,9 @@ export async function step(
         await request("cache", { token, result: urls });
       }
       t.round++;
-      t.queue = [...new Set(urls)].filter((u) => !t.seen.includes(u)).slice(0, 2);
+      const fresh = [...new Set(urls)].filter((u) => !t.seen.includes(u));
+      fresh.sort((a, b) => domainAffinity(c, b) - domainAffinity(c, a));
+      t.queue = fresh.slice(0, 2);
     }
     t.wait = 0;
   } catch (error) {
@@ -197,4 +224,26 @@ export async function step(
   if (strong) t.queue = [];
   if (!t.queue.length && (t.round >= qs.length || strong))
     t.state = t.findings.length ? "待复核" : t.error ? "failed" : "未找到";
+}
+
+/**
+ * 在给定的时间片预算内连续推进单家企业的搜索与抓站步骤，
+ * 避免每家企业被拆成 3-4 次前端轮询往返。
+ */
+export async function runCompanyTask(
+  c: Company,
+  t: Task,
+  request: (op: string, args: object) => Promise<unknown>,
+  deadlineMs: number,
+  timing?: (name: string, ms: number) => void,
+) {
+  let guard = 0;
+  while (t.state === "pending" && guard < 8 && Date.now() < deadlineMs) {
+    if ((t.wait ?? 0) > Date.now()) break;
+    const before = `${t.round}:${t.queue.length}:${t.seen.length}:${t.failures}:${t.state}`;
+    await step(c, t, request, timing);
+    guard += 1;
+    const after = `${t.round}:${t.queue.length}:${t.seen.length}:${t.failures}:${t.state}`;
+    if (before === after) break;
+  }
 }

@@ -1,14 +1,23 @@
-import { rankEmails } from "@/lib/directory/email-priority";
+import { pickBestAutoEmail, rankEmails } from "@/lib/directory/email-priority";
 import { z } from "zod";
 import { getCurrentUser } from "@/lib/auth/user";
 import { createServiceRoleSupabaseClient } from "@/lib/supabase/admin";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { directoryEnabled } from "@/lib/directory/feature";
-import { evaluate, queries, newTask, step, type Run } from "@/lib/directory/search";
+import {
+  evaluate,
+  queries,
+  newTask,
+  runCompanyTask,
+  type Run,
+  type Task,
+} from "@/lib/directory/search";
 import { visitSite } from "@/lib/directory/public-site";
 import { autoMatch, score, noEmail, type Item } from "@/lib/directory/model";
 import type { Json } from "@/types/database";
 export const maxDuration = 60;
+const BATCH_CONCURRENCY = 5;
+const TICK_BUDGET_MS = 28_000;
 const schema = z.object({
   op: z.enum([
     "preview",
@@ -109,19 +118,70 @@ export async function POST(req: Request) {
           best = evaluate(target.snapshot, url, await visitSite(url, false));
           if (!autoMatch(target.snapshot, best.candidate)) return { manual: true };
         }
-        const review = {
+        const siteReview = {
           decision: "已确认官网",
           candidate: best.candidate,
           score: score(target.snapshot, best.candidate),
           time: new Date().toISOString(),
           emailOptions: best.emailOptions,
-          error: "高分自动核验",
+          error: "自动核验",
         };
-        const saved = await client.rpc("directory_request", {
-          payload: { op: "review", batch, key: id, previous: null, review } as Json,
+        const savedSite = await client.rpc("directory_request", {
+          payload: { op: "review", batch, key: id, previous: null, review: siteReview } as Json,
         });
-        if (saved.error || !Array.isArray(saved.data)) return { manual: true };
-        return { updated: (saved.data as unknown as Item[]).find((i) => i.snapshot.key === id) };
+        if (savedSite.error || !Array.isArray(savedSite.data)) return { manual: true };
+        let updatedItem = (savedSite.data as unknown as Item[]).find((i) => i.snapshot.key === id);
+        const sitePrev = updatedItem?.review ?? siteReview;
+
+        // 同域最优邮箱自动落库；未找到任何公开邮箱则自动归类为「仅官网 · 无公开邮箱」
+        const bestEmail = pickBestAutoEmail(best.emailOptions ?? [], best.candidate.url);
+        if (bestEmail) {
+          const emailReview = {
+            ...siteReview,
+            decision: "已确认邮箱",
+            email: bestEmail.email,
+            source: bestEmail.source || best.candidate.url,
+            time: new Date().toISOString(),
+            error: "自动提取邮箱",
+          };
+          const savedEmail = await client.rpc("directory_request", {
+            payload: {
+              op: "review",
+              batch,
+              key: id,
+              previous: sitePrev,
+              review: emailReview,
+            } as Json,
+          });
+          if (!savedEmail.error && Array.isArray(savedEmail.data)) {
+            updatedItem = (savedEmail.data as unknown as Item[]).find((i) => i.snapshot.key === id);
+          }
+        } else if ((best.emailOptions ?? []).length === 0) {
+          const noEmailReview = {
+            decision: noEmail,
+            candidate: best.candidate,
+            score: siteReview.score,
+            time: new Date().toISOString(),
+            emailOptions: [],
+            error: "官网未公开邮箱",
+          };
+          const savedNoEmail = await client.rpc("directory_request", {
+            payload: {
+              op: "review",
+              batch,
+              key: id,
+              previous: sitePrev,
+              review: noEmailReview,
+            } as Json,
+          });
+          if (!savedNoEmail.error && Array.isArray(savedNoEmail.data)) {
+            updatedItem = (savedNoEmail.data as unknown as Item[]).find(
+              (i) => i.snapshot.key === id,
+            );
+          }
+        }
+
+        return { updated: updatedItem };
       } catch {
         return { manual: true };
       }
@@ -155,15 +215,94 @@ export async function POST(req: Request) {
     const pending = eligible.filter(
       (i) => !run.tasks[i.snapshot.key]?.state || run.tasks[i.snapshot.key].state === "pending",
     );
-    const item = pending.find((i) => (run.tasks[i.snapshot.key]?.wait ?? 0) <= Date.now());
-    if (!item && !pending.length) return Response.json(await rpc("done", { lease: run.lease }));
-    const c = (item ?? pending[0]).snapshot;
-    const params = { lease: run.lease, key: c.key };
-    const task = { ...newTask(), ...run.tasks[c.key] };
-    if (item) await step(c, task, (action, args) => rpc(action, { ...params, ...args }), record);
-    const finished = (await rpc("finish", { ...params, task })) as unknown as Run;
-    if (!input.data.auto || !item) return response(finished);
-    return response({ ...finished, ...(await applyMatch(finished, c.key)) });
+    const now = Date.now();
+    const readyItems = pending
+      .filter((i) => (run.tasks[i.snapshot.key]?.wait ?? 0) <= now)
+      .slice(0, BATCH_CONCURRENCY);
+    if (!readyItems.length && !pending.length) {
+      return Response.json(await rpc("done", { lease: run.lease }));
+    }
+    if (!readyItems.length) {
+      // 全员处于退避等待期，安全释放本次租约
+      const first = pending[0].snapshot;
+      const task = { ...newTask(), ...run.tasks[first.key] };
+      return response(await rpc("finish", { lease: run.lease, key: first.key, task }));
+    }
+
+    // 串行化轻量数据库 reserve/cache RPC，同时让 5 家不同企业的 Serper/外部网页请求完全并发执行
+    let rpcQueue: Promise<unknown> = Promise.resolve();
+    function serializedRpc(action: string, args: object): Promise<unknown> {
+      const next = rpcQueue.then(() => rpc(action, args));
+      rpcQueue = next.catch(() => undefined);
+      return next;
+    }
+
+    const deadlineMs = Date.now() + TICK_BUDGET_MS;
+    const workList: Array<{ key: string; task: Task }> = readyItems.map((entry) => ({
+      key: entry.snapshot.key,
+      task: { ...newTask(), ...run.tasks[entry.snapshot.key] },
+    }));
+
+    await Promise.all(
+      readyItems.map((entry, idx) =>
+        runCompanyTask(
+          entry.snapshot,
+          workList[idx].task,
+          (action, args) =>
+            serializedRpc(action, { lease: run.lease, key: entry.snapshot.key, ...args }),
+          deadlineMs,
+          record,
+        ),
+      ),
+    );
+
+    // 逐条落库这批并发完成的任务状态（第一条沿用当前租约，后续极速 claim → finish）
+    let finished = (await rpc("finish", {
+      lease: run.lease,
+      key: workList[0].key,
+      task: workList[0].task,
+    })) as unknown as Run;
+
+    for (let i = 1; i < workList.length; i += 1) {
+      if (finished.status !== "running") break;
+      const nextClaim = (await rpc("claim")) as unknown as Run | null;
+      if (!nextClaim?.lease) break;
+      finished = (await rpc("finish", {
+        lease: nextClaim.lease,
+        key: workList[i].key,
+        task: workList[i].task,
+      })) as unknown as Run;
+    }
+
+    const updatedItems: Item[] = [];
+    if (input.data.auto) {
+      for (const entry of workList) {
+        const applied = await applyMatch(finished, entry.key);
+        if (applied.updated) updatedItems.push(applied.updated);
+      }
+    }
+
+    // 若本轮结束后已无待处理项，顺手直接收官 done，省掉多一次空轮询
+    const stillPending = eligible.some(
+      (i) =>
+        !finished.tasks[i.snapshot.key]?.state ||
+        finished.tasks[i.snapshot.key].state === "pending",
+    );
+    if (!stillPending && finished.status === "running") {
+      const doneClaim = (await rpc("claim")) as unknown as Run | null;
+      if (doneClaim?.lease) {
+        const doneRun = (await rpc("done", { lease: doneClaim.lease })) as unknown as Run;
+        if (doneRun?.status) finished = doneRun;
+      }
+    }
+
+    if (!input.data.auto) return response(finished);
+
+    return response({
+      ...finished,
+      updated: updatedItems[0],
+      updatedItems,
+    });
   } catch {
     return Response.json(
       { error: "请检查迁移、批次状态和访问权限，或等待任务租约释放后继续" },

@@ -28,7 +28,7 @@ export function allowedSite(url: URL) {
     !url.port &&
     isPublicWebsiteUrl(url.href) &&
     !isDirectoryDomain(url.hostname) &&
-    !/(^|\.)(google|bing|yelp|panjiva|importgenius|importyeti|dnb|freightos|fmc\.gov|distributionpublication|descartes|datamyne|yellowpages|tariffaccess|zoominfo|mapquest|opencorporates)(\.|$)/i.test(
+    !/(^|\.)(google|bing|yelp|panjiva|importgenius|importyeti|dnb|freightos|fmc\.gov|fmcsa\.dot\.gov|dot\.gov|distributionpublication|descartes|datamyne|yellowpages|whitepages|tariffaccess|zoominfo|mapquest|opencorporates|loadmatch|quicktransportsolutions|bizapedia|manta|buzzfile|chamberofcommerce|thomasnet|kompass|bbb|crunchbase|pitchbook|bloomberg|wikipedia|indeed|glassdoor|facebook|instagram|twitter|youtube|tiktok|x\.com)(\.|$)/i.test(
       url.hostname,
     )
   );
@@ -70,7 +70,7 @@ async function read(url: URL, signal: AbortSignal) {
         let length = 0;
         res.on("data", (chunk: Buffer) => {
           length += chunk.length;
-          if (length > 800000) res.destroy(Error("页面过大"));
+          if (length > 450000) res.destroy(Error("页面过大"));
           else chunks.push(chunk);
         });
         res.on("error", reject);
@@ -81,9 +81,10 @@ async function read(url: URL, signal: AbortSignal) {
   });
 }
 export async function visitSite(input: string, emails: boolean) {
-  const signal = AbortSignal.timeout(23000);
+  const signal = AbortSignal.timeout(emails ? 12000 : 9000);
   const root = new URL(input);
   const rules = new Map<string, ReturnType<typeof robotsParser>>();
+  let pageCount = 0;
   async function page(url: URL, depth = 0): Promise<{ url: string; html: string }> {
     if (depth > 3 || url.hostname.replace(/^www\./, "") !== root.hostname.replace(/^www\./, ""))
       throw Error("跨站或重定向过多");
@@ -96,7 +97,11 @@ export async function visitSite(input: string, emails: boolean) {
       rules.set(url.origin, robots);
     }
     if (robots.isAllowed(url.href, agent) !== true) throw Error("站点限制访问");
-    await delay(Math.max(1, robots.getCrawlDelay(agent) || 0) * 1000, undefined, { signal });
+    const declaredDelay = robots.getCrawlDelay(agent) || 0;
+    const waitMs =
+      declaredDelay > 0 ? Math.min(3000, declaredDelay * 1000) : pageCount > 0 ? 150 : 0;
+    if (waitMs > 0) await delay(waitMs, undefined, { signal });
+    pageCount += 1;
     const result = await read(url, signal);
     if (result.status >= 300 && result.status < 400 && result.location)
       return page(new URL(result.location, url), depth + 1);
@@ -105,7 +110,14 @@ export async function visitSite(input: string, emails: boolean) {
   }
   const home = await page(root);
   const pages = [home];
-  for (const link of findContactAndAboutLinks(home.html, home.url, true)) {
+  const homeEmails = directoryEmails(home.html, home.url);
+  const subLinks = findContactAndAboutLinks(home.html, home.url, true);
+  // 首页已拿到同域有效邮箱且非专门补查邮箱时，最多再抓 1 个联系/位置页加速完成
+  const targetLinks =
+    !emails && homeEmails.some((e) => sameSite(e, home.url))
+      ? subLinks.slice(0, 1)
+      : subLinks.slice(0, 2);
+  for (const link of targetLinks) {
     try {
       pages.push(await page(new URL(link)));
     } catch {

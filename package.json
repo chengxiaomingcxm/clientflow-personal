@@ -19,7 +19,9 @@
     "test:db": "vitest run tests/db",
     "test:e2e": "playwright test",
     "test:e2e:ci": "npm run build && playwright test",
-    "verify": "npm run lint && npm run format:check && npm run typecheck && npm run test && npm run build"
+    "verify": "npm run lint && npm run format:check && npm run typecheck && npm run test && npm run build",
+    "deploy:personal:check": "powershell -ExecutionPolicy Bypass -File scripts/deploy-personal.ps1 -CheckOnly",
+    "deploy:personal": "powershell -ExecutionPolicy Bypass -File scripts/deploy-personal.ps1"
   },
   "dependencies": {
     "@base-ui/react": "^1.8.0",

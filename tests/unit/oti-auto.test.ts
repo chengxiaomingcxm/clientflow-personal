@@ -2,6 +2,7 @@
 import { afterEach, it, expect, vi } from "vitest";
 import { POST } from "@/app/api/outreach/directory/search/route";
 import { newTask } from "@/lib/directory/search";
+
 const mocks = vi.hoisted(() => ({ visit: vi.fn(), admin: vi.fn(), user: vi.fn() }));
 vi.mock("@/lib/directory/public-site", () => ({ visitSite: mocks.visit, allowedSite: () => true }));
 vi.mock("@/lib/directory/feature", () => ({ directoryEnabled: () => true }));
@@ -14,12 +15,14 @@ vi.mock("@/lib/supabase/admin", () => ({
 vi.mock("@/lib/supabase/server", () => ({
   createServerSupabaseClient: () => ({ rpc: mocks.user }),
 }));
+
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.resetAllMocks();
 });
+
 it.each([true, false])(
-  "collects email evidence in one website pass and gates the write (strong=%s)",
+  "collects email evidence in one website pass and auto-confirms strong matches (strong=%s)",
   async (strong) => {
     vi.stubEnv("ENABLE_OTI_SEARCH", "true");
     vi.stubEnv("OTI_OWNER_ID", "owner");
@@ -42,7 +45,7 @@ it.each([true, false])(
       {
         url,
         text: strong ? "Fixture Inc freight Test PA 555-010-1234" : "Fixture Inc freight",
-        emails: ["sales@example.org", "info@example.org"],
+        emails: ["sales@fixture.example.org", "ops@fixture.example.org"],
       },
     ]);
     mocks.user.mockImplementation((_, { payload }) => ({
@@ -54,7 +57,9 @@ it.each([true, false])(
           ? { cached: null }
           : payload.op === "finish"
             ? { ...run, tasks: { [key]: payload.task } }
-            : run,
+            : payload.op === "done"
+              ? { ...run, status: "done", lease: null }
+              : run,
     }));
     const result = await POST(
       new Request("https://example.org", {
@@ -66,14 +71,15 @@ it.each([true, false])(
     expect(result.status).toBe(200);
     const body = await result.json();
     expect(mocks.visit).toHaveBeenCalledTimes(1);
-    expect(mocks.user).toHaveBeenCalledTimes(strong ? 2 : 1);
+    // strong=true 时依次调用 items + 确认官网 + 自动确认同域最优邮箱（3次）；strong=false 仅调用 items（1次）
+    expect(mocks.user).toHaveBeenCalledTimes(strong ? 3 : 1);
     if (strong) {
-      expect(body.updated.review.decision).toBe("已确认官网");
-      expect(body.updated.review.emailOptions[0]).toEqual({
-        email: "info@example.org",
-        source: url,
-      });
-      expect(body.updated.review.email).toBeUndefined();
-    } else expect(body.updated).toBeUndefined();
+      expect(body.updated.review.decision).toBe("已确认邮箱");
+      expect(body.updated.review.email).toBe("ops@fixture.example.org");
+      expect(body.updated.review.source).toBe(url);
+      expect(body.updatedItems).toHaveLength(1);
+    } else {
+      expect(body.updated).toBeUndefined();
+    }
   },
 );
