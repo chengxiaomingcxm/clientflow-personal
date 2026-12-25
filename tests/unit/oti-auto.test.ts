@@ -83,3 +83,57 @@ it.each([true, false])(
     }
   },
 );
+
+it("recovers idempotently when start races with an already running batch and surfaces specific errors", async () => {
+  vi.stubEnv("ENABLE_OTI_SEARCH", "true");
+  vi.stubEnv("OTI_OWNER_ID", "owner");
+  vi.stubEnv("SERPER_API_KEY", "fixture");
+
+  const item = {
+    snapshot: {
+      key: "OTI-001",
+      fields: { 公司名称: "Fixture Inc" },
+      raw: { Name: "Fixture Inc", City: "Test", State: "PA", Phone: "5550101234" },
+    },
+  };
+  mocks.user.mockResolvedValue({ data: [item] });
+  mocks.admin.mockImplementation((_, { payload }) => {
+    if (payload.op === "start") {
+      return { data: null, error: { message: "Invalid transition" } };
+    }
+    if (payload.op === "status") {
+      return {
+        data: { status: "running", requests: 0, hits: 0, ceiling: 3, price: null, tasks: {} },
+        error: null,
+      };
+    }
+    return { data: null, error: null };
+  });
+
+  const okRes = await POST(
+    new Request("https://example.org", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        batch: crypto.randomUUID(),
+        op: "start",
+        ceiling: 3,
+        price: null,
+      }),
+    }),
+  );
+  expect(okRes.status).toBe(200);
+  expect((await okRes.json()).status).toBe("running");
+
+  // 当服务端返回 Expired lease 时应透出精准原因而不是模糊提示
+  mocks.admin.mockResolvedValueOnce({ data: null, error: { message: "Expired lease" } });
+  const errRes = await POST(
+    new Request("https://example.org", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ batch: crypto.randomUUID(), op: "status" }),
+    }),
+  );
+  expect(errRes.status).toBe(409);
+  expect((await errRes.json()).error).toContain("租约尚未释放");
+});

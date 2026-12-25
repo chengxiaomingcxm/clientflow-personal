@@ -57,6 +57,27 @@ export async function POST(req: Request) {
   function response(data: unknown) {
     return Response.json(data, { headers: { "Server-Timing": timings.join(", ") } });
   }
+  class StepError extends Error {
+    constructor(message: string) {
+      super(message);
+      this.name = "StepError";
+    }
+  }
+  function formatRpcError(action: string, message: string): string {
+    if (message.includes("Expired lease")) {
+      return "上一个搜索任务租约尚未释放（或本次超时），请稍等几秒后点「继续搜索」";
+    }
+    if (message.includes("Invalid batch")) {
+      return "批次不存在、无访问权限，或该批次为模拟测试批次";
+    }
+    if (message.includes("Invalid transition")) {
+      return "当前批次状态已变化，不支持重复执行该操作，请刷新状态后继续";
+    }
+    if (/does not exist|Could not find the function|permission denied/i.test(message)) {
+      return `数据库缺少 OTI 搜索迁移（${action}），请先同步 20261224000000_oti_search.sql`;
+    }
+    return `搜索任务执行异常（${action}：${message.slice(0, 120)}）`;
+  }
   async function rpc(action: string, params: object = {}) {
     const start = performance.now();
     const { data, error } = await db!.rpc("oti_step", {
@@ -65,7 +86,7 @@ export async function POST(req: Request) {
       payload: { op: action, ...params } as Json,
     });
     record(action, performance.now() - start);
-    if (error) throw Error("操作失败");
+    if (error) throw new StepError(formatRpcError(action, error.message || "操作失败"));
     return data;
   }
   try {
@@ -76,7 +97,13 @@ export async function POST(req: Request) {
       payload: { op: "items", batch },
     });
     record("items", performance.now() - readStart);
-    if (error || !Array.isArray(data)) throw Error();
+    if (error || !Array.isArray(data)) {
+      throw new StepError(
+        error?.message
+          ? `读取批次企业列表失败（${error.message.slice(0, 120)}）`
+          : "读取批次企业列表失败，请刷新页面重新登录",
+      );
+    }
     const items = (data as unknown as Item[]).filter((i) => !i.undone);
     if (op === "emails") {
       const item = items.find(
@@ -195,7 +222,9 @@ export async function POST(req: Request) {
     const configured = Number(process.env.OTI_USD_PER_QUERY);
     const price = Number.isFinite(configured) && configured > 0 ? configured : null;
     const ceiling = Math.min(eligible.length * 3, 150, Number(process.env.OTI_MAX_REQUESTS ?? 150));
-    if (!Number.isInteger(ceiling) || ceiling < 0) throw Error();
+    if (!Number.isInteger(ceiling) || ceiling < 0) {
+      throw new StepError("环境变量 OTI_MAX_REQUESTS 配置无效，请填写 0-150 的整数");
+    }
     if (op === "preview")
       return Response.json({
         count: eligible.length,
@@ -206,8 +235,20 @@ export async function POST(req: Request) {
     if (!process.env.SERPER_API_KEY?.trim())
       return Response.json({ error: "未配置 SERPER_API_KEY" }, { status: 409 });
     if (op === "start") {
-      if (input.data.ceiling !== ceiling || input.data.price !== price || !ceiling) throw Error();
-      return Response.json(await rpc("start", { price, ceiling }));
+      if (!ceiling) {
+        throw new StepError("本批没有待搜索企业，或 OTI_MAX_REQUESTS 额度为 0");
+      }
+      if (input.data.ceiling !== ceiling || input.data.price !== price) {
+        throw new StepError("待搜索企业数量或单价配置已变化，请重新点击开始");
+      }
+      try {
+        return Response.json(await rpc("start", { price, ceiling }));
+      } catch (err) {
+        // 防重复点击：若服务端已处于 running，则直接幂等返回最新状态继续执行
+        const latest = (await rpc("status").catch(() => null)) as Run | null;
+        if (latest?.status === "running") return Response.json(latest);
+        throw err;
+      }
     }
     if (op === "resume" || op === "retry") return Response.json(await rpc(op));
     const run = (await rpc("claim")) as unknown as Run | null;
@@ -303,10 +344,11 @@ export async function POST(req: Request) {
       updated: updatedItems[0],
       updatedItems,
     });
-  } catch {
-    return Response.json(
-      { error: "请检查迁移、批次状态和访问权限，或等待任务租约释放后继续" },
-      { status: 409 },
-    );
+  } catch (error) {
+    const message =
+      error instanceof StepError && error.message
+        ? error.message
+        : `操作失败（${op}），请检查迁移、批次状态和访问权限，或等待任务租约释放后继续`;
+    return Response.json({ error: message }, { status: 409 });
   }
 }

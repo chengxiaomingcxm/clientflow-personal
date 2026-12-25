@@ -183,6 +183,7 @@ export function SearchPanel({
             ceiling: number;
             hits: number;
           }>(batch, "preview");
+          if (ticket !== generation.current) return;
           if (!preview.ceiling) {
             setMsg("本批没有待搜索企业或请求额度已用完");
             return;
@@ -198,6 +199,7 @@ export function SearchPanel({
           ) {
             return;
           }
+          if (ticket !== generation.current) return;
           current = await callSearch<Run>(batch, "start", preview);
         } else if (op !== "continue") {
           current = await callSearch<Run>(batch, op);
@@ -238,7 +240,17 @@ export function SearchPanel({
           current = next;
         }
       } catch (e) {
-        setMsg(e instanceof Error ? e.message : "搜索任务执行失败");
+        if (ticket === generation.current) {
+          setMsg(e instanceof Error ? e.message : "搜索任务执行失败");
+          // 同步最新服务端批次状态，避免数据库已切换状态但前端仍停留在「准备就绪」
+          if (["start", "continue", "resume", "retry"].includes(op)) {
+            callSearch<Run>(batch, "status")
+              .then((latest) => {
+                if (ticket === generation.current) setRun(latest);
+              })
+              .catch(() => undefined);
+          }
+        }
       } finally {
         if (ticket === generation.current) setBusy(false);
       }
@@ -348,7 +360,9 @@ export function SearchPanel({
                       ? "已暂停"
                       : run?.status === "done"
                         ? "本批自动查找已完成"
-                        : "准备就绪"}
+                        : busy
+                          ? "正在准备启动全自动查找…"
+                          : "准备就绪"}
               </span>
               <span className="text-xs text-muted-foreground tabular-nums">
                 进度 {processedCount} / {totalCount} ({progressPct}%)
@@ -368,12 +382,22 @@ export function SearchPanel({
             {!simulated && searchEnabled && run && (
               <>
                 {run.status === "ready" && (
-                  <Button type="button" size="sm" onClick={() => void execute("start")}>
-                    ⚡ 开始全自动查找
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => void execute("start")}
+                  >
+                    {busy ? "准备启动中…" : "⚡ 开始全自动查找"}
                   </Button>
                 )}
                 {run.status === "running" && !busy && (
-                  <Button type="button" size="sm" onClick={() => void execute("continue")}>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => void execute("continue")}
+                  >
                     继续搜索
                   </Button>
                 )}
@@ -388,7 +412,12 @@ export function SearchPanel({
                   </Button>
                 )}
                 {run.status === "paused" && (
-                  <Button type="button" size="sm" onClick={() => void execute("resume")}>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => void execute("resume")}
+                  >
                     恢复
                   </Button>
                 )}
